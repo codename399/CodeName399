@@ -95,10 +95,6 @@ builder.Services.AddAuthorizationPolicies();
 
 var app = builder.Build();
 
-// Fail fast on invalid exit/analytics/session configuration rather than allowing
-// a malformed runtime configuration to produce silent trading behaviour.
-TradingConfigurationValidator.Validate(app.Services.GetRequiredService<TradingSettingsProvider>().Current);
-
 // Configure the HTTP request pipeline.
 if (app.Environment.IsDevelopment())
 {

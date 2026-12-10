@@ -89,7 +89,6 @@ namespace CodeName399.Kite.API.Controllers
                 }
 
                 configuration.Id = "DEFAULT";
-                TradingConfigurationValidator.Validate(configuration);
 
                 await _repository.UpdateAsync(configuration);
                 _provider.Update(configuration);

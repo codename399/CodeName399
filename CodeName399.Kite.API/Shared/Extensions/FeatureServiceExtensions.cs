@@ -88,7 +88,7 @@ namespace CodeName399.Extensions
         public static void AddHostedServiceDependencies(this IServiceCollection services)
         {
             services.AddSignalR();
-            services.AddHostedService<RawMarketDataArchiveHostedService>();
+            //services.AddHostedService<RawMarketDataArchiveHostedService>();
             services.AddHostedService<MarketQuotePublisher>(sp => sp.GetRequiredService<MarketQuotePublisher>());
             services.AddHostedService<AngelWebSocketBackgroundService>();
             services.AddHostedService<OrderWebSocketBackgroundService>();
