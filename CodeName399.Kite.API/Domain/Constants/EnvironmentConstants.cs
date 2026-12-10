@@ -12,11 +12,6 @@
         public const string SmtpPassword = "CODENAME399_SMTP_PASSWORD";
         public const string SmtpTo = "CODENAME399_SMTP_TO";
         public const string SmtpPort = "CODENAME399_SMTP_PORT";
-        public const string EmailSmtpHost = "CODENAME399_EMAIL__SMTPHOST";
-        public const string EmailSmtpUser = "CODENAME399_EMAIL__SMTPUSER";
-        public const string EmailSmtpPassword = "CODENAME399_EMAIL__SMTPPASSWORD";
-        public const string EmailSmtpTo = "CODENAME399_EMAIL__SMTPTO";
-        public const string EmailSmtpPort = "CODENAME399_EMAIL__SMTPPORT";
         public const string TradeCloseHistoryPath = "CODENAME399_TRADE_CLOSE_HISTORY_PATH";
         public const string TradeRecoveryPath = "CODENAME399_TRADE_RECOVERY_PATH";
     }

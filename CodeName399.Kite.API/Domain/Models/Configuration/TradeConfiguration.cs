@@ -43,13 +43,13 @@ namespace CodeName399.Kite.API.Models.Configuration
         public bool AutoSquareOff { get; set; } = true;
         public decimal PaperTradingBalance { get; set; } = 100000m;
         public string ResearchDataVersion { get; set; } = "v1";
-        public int MaxCandidates { get; set; } = 10;
+        public int MaxCandidates { get; set; } = 50;
         public RawMarketDataSettings RawMarketData { get; set; } = new();
     }
 
     public class RawMarketDataSettings
     {
-        public bool Enabled { get; set; } = true;
+        public bool Enabled { get; set; } = false;
         public string StoragePath { get; set; } = "RawMarketData";
         public int MaximumZipSizeMb { get; set; } = 100;
         public int RollOverAtPercent { get; set; } = 95;
