@@ -42,6 +42,7 @@ namespace CodeName399.Kite.API.Application.BackgroundServices
             // alternating candle closes to be skipped (the cycle itself takes
             // longer than one minute when quote batches are large).
             var nextCandleClose = _commonService.GetNextCandleCloseTime();
+            List<Instrument>? candidateInstruments = null;
 
             while (!stoppingToken.IsCancellationRequested)
             {
@@ -93,12 +94,34 @@ namespace CodeName399.Kite.API.Application.BackgroundServices
                     _logger.LogInformation("Processing buy candle closing at {CandleCloseTime} IST", candleCloseTime.ToString("yyyy-MM-dd HH:mm:ss"));
 
                     var login = await _angel.GetLoginDataAsync();
-                    var instruments = await _instrumentService.LoadInstruments();
+                    var instruments = candidateInstruments ?? await _instrumentService.LoadInstruments();
                     var ownedStocks = await _commonService.GetOwnedStocksAsync();
+                    var fetchedQuotes = await _commonService.GetQuotesAsync(instruments, login.JwtToken);
                     var quotes = await _commonService.GetTopQuotes(
-                        await _commonService.GetQuotesAsync(instruments, login.JwtToken),
+                        fetchedQuotes,
                         ownedStocks,
                         _settings.Current.MaxCandidates);
+
+                    if (candidateInstruments is null && quotes.Count > 0)
+                    {
+                        var selectedInstrumentKeys = quotes
+                            .Select(quote => (
+                                Exchange: quote.Exchange.Trim().ToUpperInvariant(),
+                                Token: quote.SymbolToken.Trim().ToUpperInvariant()))
+                            .ToHashSet();
+                        candidateInstruments = instruments
+                            .Where(instrument => selectedInstrumentKeys.Contains((
+                                instrument.exch_seg.Trim().ToUpperInvariant(),
+                                instrument.token.Trim().ToUpperInvariant())))
+                            .ToList();
+
+                        if (candidateInstruments.Count != selectedInstrumentKeys.Count)
+                            throw new InvalidOperationException("Unable to map every initial top quote to its instrument.");
+
+                        _logger.LogInformation(
+                            "Initial quote scan complete. Subsequent scans will request only {CandidateCount} selected instruments.",
+                            candidateInstruments.Count);
+                    }
 
                     await _quotePublisher.PublishSnapshotAsync(quotes);
 
