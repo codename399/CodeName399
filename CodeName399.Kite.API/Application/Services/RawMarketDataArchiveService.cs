@@ -1,3 +1,4 @@
+using CodeName399.Kite.API.Domain.Constants;
 using CodeName399.Kite.API.Models;
 using CodeName399.Kite.API.Models.Configuration;
 using System.IO.Compression;
@@ -213,7 +214,7 @@ public sealed class RawMarketDataArchiveService : IHostedService, IDisposable
     private static string ResolveStoragePath(string configuredPath)
     {
         // Backward-compatible deployment override. Normal configuration comes from TradingConfiguration.
-        var environmentOverride = Environment.GetEnvironmentVariable("CODENAME399_RAW_MARKET_DATA_PATH");
+        var environmentOverride = Environment.GetEnvironmentVariable(EnvironmentConstants.RawMarketDataPath);
         if (!string.IsNullOrWhiteSpace(environmentOverride)) return environmentOverride;
         if (Path.IsPathRooted(configuredPath)) return configuredPath;
         return Path.Combine(AppContext.BaseDirectory, configuredPath);

@@ -1,4 +1,5 @@
 using CodeName399.Kite.API.Constants;
+using CodeName399.Kite.API.Domain.Constants;
 using CodeName399.Kite.API.Extensions;
 using CodeName399.Kite.API.Helpers;
 using CodeName399.Kite.API.Models;
@@ -320,7 +321,7 @@ public partial class AngelOneService : IAngelOneService
             return true;
 
         var configuredPublicIp = string.IsNullOrWhiteSpace(_options.PublicIp)
-            ? Environment.GetEnvironmentVariable("ANGEL_PUBLIC_IP")
+            ? Environment.GetEnvironmentVariable(EnvironmentConstants.AngelPublicIp)
             : _options.PublicIp;
 
         var registeredIps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -331,7 +332,7 @@ public partial class AngelOneService : IAngelOneService
             if (!string.IsNullOrWhiteSpace(ip))
                 registeredIps.Add(ip.Trim());
 
-        var envRegistered = Environment.GetEnvironmentVariable("ANGEL_REGISTERED_STATIC_IP");
+        var envRegistered = Environment.GetEnvironmentVariable(EnvironmentConstants.AngelRegisteredStaticIp);
         if (!string.IsNullOrWhiteSpace(envRegistered))
             registeredIps.Add(envRegistered.Trim());
 

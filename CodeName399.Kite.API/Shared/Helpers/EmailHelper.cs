@@ -1,3 +1,4 @@
+using CodeName399.Kite.API.Domain.Constants;
 using CodeName399.Kite.API.Models;
 using CodeName399.Kite.API.Models.Configuration;
 using CodeName399.Kite.API.Models.Enum;
@@ -44,16 +45,16 @@ namespace CodeName399.Kite.API.Helpers
                 return false;
             }
 
-            var smtpHost = GetSetting("SMTP_HOST", "CODENAME399_SMTP_HOST")
-                ?? GetSetting("Email:SmtpHost", "CODENAME399_EMAIL__SMTPHOST");
-            var smtpUser = GetSetting("SMTP_USER", "CODENAME399_SMTP_USER")
-                ?? GetSetting("Email:SmtpUser", "CODENAME399_EMAIL__SMTPUSER");
-            var smtpPassword = GetSetting("SMTP_PASSWORD", "CODENAME399_SMTP_PASSWORD")
-                ?? GetSetting("Email:SmtpPassword", "CODENAME399_EMAIL__SMTPPASSWORD");
-            var smtpTo = GetSetting("SMTP_TO", "CODENAME399_SMTP_TO")
-                ?? GetSetting("Email:SmtpTo", "CODENAME399_EMAIL__SMTPTO");
-            var smtpPortText = GetSetting("SMTP_PORT", "CODENAME399_SMTP_PORT")
-                ?? GetSetting("Email:SmtpPort", "CODENAME399_EMAIL__SMTPPORT");
+            var smtpHost = GetSetting("SMTP_HOST", EnvironmentConstants.SmtpHost)
+                ?? GetSetting("Email:SmtpHost", EnvironmentConstants.SmtpHost);
+            var smtpUser = GetSetting("SMTP_USER", EnvironmentConstants.SmtpUser)
+                ?? GetSetting("Email:SmtpUser", EnvironmentConstants.SmtpUser);
+            var smtpPassword = GetSetting("SMTP_PASSWORD", EnvironmentConstants.SmtpPassword)
+                ?? GetSetting("Email:SmtpPassword", EnvironmentConstants.SmtpPassword);
+            var smtpTo = GetSetting("SMTP_TO", EnvironmentConstants.SmtpTo)
+                ?? GetSetting("Email:SmtpTo", EnvironmentConstants.SmtpTo);
+            var smtpPortText = GetSetting("SMTP_PORT", EnvironmentConstants.SmtpPort)
+                ?? GetSetting("Email:SmtpPort", EnvironmentConstants.SmtpPort);
             var smtpPort = int.TryParse(smtpPortText, out var parsedPort) ? parsedPort : 587;
 
             if (string.IsNullOrWhiteSpace(smtpHost)
@@ -130,16 +131,16 @@ namespace CodeName399.Kite.API.Helpers
                 return false;
             }
 
-            var smtpHost = GetSetting("SMTP_HOST", "CODENAME399_SMTP_HOST")
-                ?? GetSetting("Email:SmtpHost", "CODENAME399_EMAIL__SMTPHOST");
-            var smtpUser = GetSetting("SMTP_USER", "CODENAME399_SMTP_USER")
-                ?? GetSetting("Email:SmtpUser", "CODENAME399_EMAIL__SMTPUSER");
-            var smtpPassword = GetSetting("SMTP_PASSWORD", "CODENAME399_SMTP_PASSWORD")
-                ?? GetSetting("Email:SmtpPassword", "CODENAME399_EMAIL__SMTPPASSWORD");
-            var smtpTo = GetSetting("SMTP_TO", "CODENAME399_SMTP_TO")
-                ?? GetSetting("Email:SmtpTo", "CODENAME399_EMAIL__SMTPTO");
-            var smtpPortText = GetSetting("SMTP_PORT", "CODENAME399_SMTP_PORT")
-                ?? GetSetting("Email:SmtpPort", "CODENAME399_EMAIL__SMTPPORT");
+            var smtpHost = GetSetting("SMTP_HOST", EnvironmentConstants.SmtpHost)
+                ?? GetSetting("Email:SmtpHost", EnvironmentConstants.EmailSmtpHost);
+            var smtpUser = GetSetting("SMTP_USER", EnvironmentConstants.SmtpUser)
+                ?? GetSetting("Email:SmtpUser", EnvironmentConstants.EmailSmtpUser);
+            var smtpPassword = GetSetting("SMTP_PASSWORD", EnvironmentConstants.SmtpPassword)
+                ?? GetSetting("Email:SmtpPassword", EnvironmentConstants.EmailSmtpPassword);
+            var smtpTo = GetSetting("SMTP_TO", EnvironmentConstants.SmtpTo)
+                ?? GetSetting("Email:SmtpTo", EnvironmentConstants.EmailSmtpTo);
+            var smtpPortText = GetSetting("SMTP_PORT", EnvironmentConstants.SmtpPort)
+                ?? GetSetting("Email:SmtpPort", EnvironmentConstants.EmailSmtpPort);
             var smtpPort = int.TryParse(smtpPortText, out var parsedPort) ? parsedPort : 587;
 
             if (string.IsNullOrWhiteSpace(smtpHost) ||

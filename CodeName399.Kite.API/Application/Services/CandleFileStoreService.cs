@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using CodeName399.Kite.API.Domain.Constants;
 using CodeName399.Kite.API.Models.Indicator;
 
 namespace CodeName399.Kite.API.Application.Services;
@@ -15,7 +16,7 @@ public sealed class CandleFileStoreService
     public CandleFileStoreService(ILogger<CandleFileStoreService> logger)
     {
         _logger = logger;
-        var configured = Environment.GetEnvironmentVariable("CODENAME399_CANDLE_STORAGE_PATH");
+        var configured = Environment.GetEnvironmentVariable(EnvironmentConstants.CandleStoragePath);
         // A missing environment variable must not prevent the trading service from
         // starting. Use a deterministic local folder, while honoring the configured
         // production path whenever it is supplied.

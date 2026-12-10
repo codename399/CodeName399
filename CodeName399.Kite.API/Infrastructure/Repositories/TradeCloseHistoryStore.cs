@@ -1,3 +1,4 @@
+using CodeName399.Kite.API.Domain.Constants;
 using CodeName399.Kite.API.Models;
 using System.Text.Json;
 
@@ -14,7 +15,7 @@ public sealed class TradeCloseHistoryStore
     public TradeCloseHistoryStore(ILogger<TradeCloseHistoryStore> logger)
     {
         _logger = logger;
-        _rootPath = Environment.GetEnvironmentVariable("CODENAME399_TRADE_CLOSE_HISTORY_PATH")
+        _rootPath = Environment.GetEnvironmentVariable(EnvironmentConstants.TradeCloseHistoryPath)
             ?? Path.Combine(AppContext.BaseDirectory, "TradeCloseHistory");
         Directory.CreateDirectory(_rootPath);
     }

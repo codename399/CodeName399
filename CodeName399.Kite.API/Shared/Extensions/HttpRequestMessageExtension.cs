@@ -1,4 +1,5 @@
-﻿using CodeName399.Kite.API.Models;
+﻿using CodeName399.Kite.API.Domain.Constants;
+using CodeName399.Kite.API.Models;
 using DatabaseRepository.Common.Utilities;
 using System.Text;
 using System.Text.Json;
@@ -18,7 +19,7 @@ namespace CodeName399.Kite.API.Extensions
             httpRequestMessage.Headers.Add("X-UserType", "USER");
             httpRequestMessage.Headers.Add("X-ClientLocalIP", Util.GetLocalIp());
             var publicIp = string.IsNullOrWhiteSpace(angelOneOptions.PublicIp)
-                ? Environment.GetEnvironmentVariable("ANGEL_PUBLIC_IP") ?? string.Empty
+                ? Environment.GetEnvironmentVariable(EnvironmentConstants.AngelPublicIp) ?? string.Empty
                 : angelOneOptions.PublicIp;
             httpRequestMessage.Headers.Add("X-ClientPublicIP", publicIp);
             httpRequestMessage.Headers.Add("X-MACAddress", Util.GetMacAddress());

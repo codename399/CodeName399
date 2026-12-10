@@ -1,5 +1,6 @@
 using CodeName399.Extensions;
 using CodeName399.Kite.API.Diagnostics;
+using CodeName399.Kite.API.Domain.Constants;
 using CodeName399.Kite.API.Helpers;
 using CodeName399.Kite.API.Json;
 using CodeName399.Kite.API.Services;
@@ -16,7 +17,7 @@ var builder = WebApplication.CreateBuilder(args);
 // Load deployment secrets from environment variables prefixed with CODENAME399_.
 // Nested configuration keys use double underscores, e.g.
 // CODENAME399_AngelOne__ApiKey and CODENAME399_MongoDatabaseSetting__LocalConnectionString.
-builder.Configuration.AddEnvironmentVariables("CODENAME399_");
+builder.Configuration.AddEnvironmentVariables(EnvironmentConstants.ConfigurationPrefix);
 
 // CodeName399.Kite must listen on TCP 5004.
 // Do not rely on launchSettings.json for the published Windows service.

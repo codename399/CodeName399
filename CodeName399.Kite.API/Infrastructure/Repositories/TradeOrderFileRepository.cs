@@ -1,3 +1,4 @@
+using CodeName399.Kite.API.Domain.Constants;
 using CodeName399.Kite.API.Models;
 using System.Text.Json;
 
@@ -18,7 +19,7 @@ public sealed class TradeOrderFileRepository : ITradeOrderFileRepository
     public TradeOrderFileRepository(ILogger<TradeOrderFileRepository> logger)
     {
         _logger = logger;
-        _rootPath = Environment.GetEnvironmentVariable("CODENAME399_TRADE_RECOVERY_PATH")
+        _rootPath = Environment.GetEnvironmentVariable(EnvironmentConstants.TradeRecoveryPath)
             ?? Path.Combine(AppContext.BaseDirectory, "TradeRecovery");
         Directory.CreateDirectory(_rootPath);
     }
