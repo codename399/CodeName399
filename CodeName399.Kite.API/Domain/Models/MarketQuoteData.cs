@@ -36,6 +36,10 @@ namespace CodeName399.Kite.API.Models
         public decimal Vwap { get; set; }
         public decimal ChoppinessIndex { get; set; }
         public long TradeVolume { get; set; }
+        [JsonPropertyName("exchTradeTime")]
+        public string? ExchangeTradeTime { get; set; }
+        [JsonPropertyName("exchFeedTime")]
+        public string? ExchangeFeedTime { get; set; }
         public DateTime QuoteTimeUtc { get; set; }
         public decimal LowestPriceChange { get; set; }
         public decimal EstimatedCharges { get; set; }

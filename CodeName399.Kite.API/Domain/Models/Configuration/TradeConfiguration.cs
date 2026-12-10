@@ -11,8 +11,8 @@ namespace CodeName399.Kite.API.Models.Configuration
 
         public bool EnableAutoTrading { get; set; } = false;
         public bool EnableNotification { get; set; } = true;
-        public bool EnableStopLossExecution { get; set; } = false;
-        public bool EnableTrailingStopLoss { get; set; } = false;
+        public bool EnableStopLossExecution { get; set; } = true;
+        public bool EnableTrailingStopLoss { get; set; } = true;
         public int MaxTrades { get; set; } = 1;
         /// <summary>Initial protective stop as a percentage below the actual entry reference price.</summary>
         public decimal StopLossPercent { get; set; } = 1.0m;
@@ -44,7 +44,7 @@ namespace CodeName399.Kite.API.Models.Configuration
         public bool AutoSquareOff { get; set; } = true;
         public decimal PaperTradingBalance { get; set; } = 100000m;
         public string ResearchDataVersion { get; set; } = "v1";
-        public int MaxCandidates { get; set; } = 50;
+        public int MaxCandidates { get; set; } = 500;
         public RawMarketDataSettings RawMarketData { get; set; } = new();
     }
 

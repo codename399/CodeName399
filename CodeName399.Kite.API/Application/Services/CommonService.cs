@@ -1,5 +1,6 @@
 namespace CodeName399.Kite.API.Application.Services
 {
+    using System.Globalization;
     using CodeName399.Kite.API.Constants;
     using CodeName399.Kite.API.Extensions;
     using CodeName399.Kite.API.Helpers;
@@ -264,7 +265,15 @@ namespace CodeName399.Kite.API.Application.Services
                         quote.Ask = quote.Depth?.Sell?.Where(x => x.Price > 0).Select(x => x.Price).DefaultIfEmpty(0m).Min() ?? 0m;
 
                     quote.Exchange = exchange;
-                    quote.QuoteTimeUtc = DateTime.UtcNow;
+                    if (!TryParseExchangeTimestamp(quote.ExchangeTradeTime, out var quoteTimeUtc)
+                        && !TryParseExchangeTimestamp(quote.ExchangeFeedTime, out quoteTimeUtc))
+                    {
+                        quoteTimeUtc = DateTime.UtcNow;
+                        _logger.LogWarning(
+                            "Quote has no valid exchange timestamp; using receipt time. Symbol={Symbol} Token={Token}",
+                            quote.TradingSymbol, quote.SymbolToken);
+                    }
+                    quote.QuoteTimeUtc = quoteTimeUtc;
                 }
 
                 return data;
@@ -278,6 +287,23 @@ namespace CodeName399.Kite.API.Application.Services
             {
                 _quoteSemaphore.Release();
             }
+        }
+
+        private static bool TryParseExchangeTimestamp(string? value, out DateTime timestampUtc)
+        {
+            timestampUtc = default;
+            if (string.IsNullOrWhiteSpace(value)
+                || !DateTime.TryParseExact(
+                    value.Trim(),
+                    ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm:ss.fff", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss.fff"],
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.None,
+                    out var exchangeTime))
+                return false;
+
+            var marketTime = DateTime.SpecifyKind(exchangeTime, DateTimeKind.Unspecified);
+            timestampUtc = TimeZoneInfo.ConvertTimeToUtc(marketTime, IndianTimeZone);
+            return true;
         }
 
         public async Task<List<MarketQuoteData>> GetTopQuotes(
@@ -300,10 +326,12 @@ namespace CodeName399.Kite.API.Application.Services
                 if (quote.Open > 0m && quote.High > 0m && quote.Low > 0m
                     && quote.Close > 0m && quote.High >= quote.Low)
                 {
-                    var now = GetIndianTime();
+                    var marketTime = quote.QuoteTimeUtc == default
+                        ? GetIndianTime()
+                        : TimeZoneInfo.ConvertTimeFromUtc(quote.QuoteTimeUtc, IndianTimeZone);
                     var candle = new Candle
                     {
-                        Timestamp = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0,
+                        Timestamp = new DateTime(marketTime.Year, marketTime.Month, marketTime.Day, marketTime.Hour, marketTime.Minute, 0,
                             DateTimeKind.Unspecified),
                         Open = quote.Open,
                         High = quote.High,
