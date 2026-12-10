@@ -112,13 +112,6 @@ namespace CodeName399.Kite.API.Services
                 var startUtc = todayIst;
                 var endUtc = todayIst.AddDays(1);
 
-                _logger.LogInformation(
-                    "Generating daily summary. IST={NowIst}, UTC Range={StartUtc} -> {EndUtc}",
-                    nowIst,
-                    startUtc,
-                    endUtc
-                );
-
                 var trades = await _closeHistory.GetAsync(startUtc, endUtc);
 
                 decimal totalInvestment = 0;
