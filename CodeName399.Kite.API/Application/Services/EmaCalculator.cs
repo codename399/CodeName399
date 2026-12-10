@@ -2,7 +2,7 @@ namespace CodeName399.Kite.API.Application.Services;
 
 /// <summary>
 /// Shared EMA implementation used by trading decisions, quote indicators and exports.
-/// Seeds the EMA with the SMA of the first complete period, then applies alpha = 2 / (period + 1).
+/// Seeds the EMA with the first close, then applies alpha = 2 / (period + 1).
 /// </summary>
 public static class EmaCalculator
 {
@@ -32,17 +32,13 @@ public static class EmaCalculator
             return result;
         }
 
-        var ema = closingPrices.Take(period).Average();
+        var ema = closingPrices[0];
         var alpha = 2m / (period + 1m);
-
-        for (var i = 0; i < period - 1; i++)
-            result.Add(0m);
-
         result.Add(ema);
 
-        for (var i = period; i < closingPrices.Count; i++)
+        for (var i = 1; i < closingPrices.Count; i++)
         {
-            ema += (closingPrices[i] - ema) * alpha;
+            ema = closingPrices[i] * alpha + ema * (1m - alpha);
             result.Add(ema);
         }
 

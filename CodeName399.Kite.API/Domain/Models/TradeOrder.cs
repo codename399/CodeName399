@@ -14,6 +14,7 @@ namespace CodeName399.Kite.API.Models
         public int Quantity { get; set; }
         public decimal EntryPrice { get; set; }
         public decimal StopLoss { get; set; }
+        public decimal TrailingStopLoss { get; set; }
         public decimal TotalInvestment { get; set; }
         public DateTime EntryTime { get; set; }
         public decimal Ema9 { get; set; }

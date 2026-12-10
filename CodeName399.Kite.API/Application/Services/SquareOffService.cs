@@ -1,5 +1,6 @@
 using CodeName399.Kite.API.Application.Services;
 using CodeName399.Kite.API.Services.Interface;
+using CodeName399.Kite.API.Models.Indicator;
 
 namespace CodeName399.Kite.API.Services;
 
@@ -46,18 +47,11 @@ public sealed class SquareOffService
             return;
         }
 
-        var interval = string.IsNullOrWhiteSpace(_settings.Current.CandleInterval)
-            ? "ONE_MINUTE"
-            : _settings.Current.CandleInterval;
-        var login = await _angel.GetLoginDataAsync();
-        var instruments = await _instrumentService.LoadInstruments();
-        var candles = await _commonService.DownloadCandlesInBatchesAsync(
-            ownedStocks.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase), instruments,
-            login.JwtToken, interval, _commonService.GetIndianTime().Date.AddDays(-5),
-            _commonService.GetIndianTime(), 2, 1);
-
         token.ThrowIfCancellationRequested();
-        await _commonService.PlaceSellOrder(ownedStocks, candles, forceSquareOff: true);
+        await _commonService.PlaceSellOrder(
+            ownedStocks,
+            new Dictionary<string, List<Candle>>(),
+            forceSquareOff: true);
 
         _logger.LogInformation(
             "Square-off sell pipeline completed for {PositionCount} owned positions.",

@@ -3,7 +3,7 @@ namespace CodeName399.Kite.API.Application.BackgroundServices
     using CodeName399.Kite.API.Application.Services;
     using CodeName399.Kite.API.Services;
     using CodeName399.Kite.API.Services.Interface;
-    using CodeName399.Kite.API.WebSocket.Interface;
+    using CodeName399.Kite.API.Models.Indicator;
 
     public class InitialBackgroundService : BackgroundService
     {
@@ -14,7 +14,6 @@ namespace CodeName399.Kite.API.Application.BackgroundServices
         private readonly TradingSettingsProvider _settings;
         private readonly IMarketHoursService _marketHours;
         private readonly MarketQuotePublisher _quotePublisher;
-        private readonly IAngelWebSocketClient _webSocket;
 
         public InitialBackgroundService(
             ILogger<InitialBackgroundService> logger,
@@ -23,8 +22,7 @@ namespace CodeName399.Kite.API.Application.BackgroundServices
             IAngelOneService angel,
             TradingSettingsProvider settings,
             IMarketHoursService marketHours,
-            MarketQuotePublisher quotePublisher,
-            IAngelWebSocketClient webSocket)
+            MarketQuotePublisher quotePublisher)
         {
             _logger = logger;
             _commonService = commonService;
@@ -33,7 +31,6 @@ namespace CodeName399.Kite.API.Application.BackgroundServices
             _settings = settings;
             _marketHours = marketHours;
             _quotePublisher = quotePublisher;
-            _webSocket = webSocket;
         }
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -77,57 +74,44 @@ namespace CodeName399.Kite.API.Application.BackgroundServices
 
                     var candleCloseTime = nextCandleClose;
                     nextCandleClose = nextCandleClose.AddMinutes(1);
-                    if (!_marketHours.IsOpen())
-                    {
-                        _commonService.ClearEntryWatchlist("MarketClosed");
-                        _logger.LogDebug("Skipping buy cycle: market is closed. Time={Time} IST", candleCloseTime);
-                        continue;
-                    }
+                    //if (!_marketHours.IsOpen())
+                    //{
+                    //    _commonService.ClearEntryWatchlist("MarketClosed");
+                    //    _logger.LogDebug("Skipping buy cycle: market is closed. Time={Time} IST", candleCloseTime);
+                    //    continue;
+                    //}
 
-                    // IsOpen controls the exchange session; IsNewEntryOpen additionally
-                    // enforces the configured 30-minute intraday entry cutoff.
-                    if (!_marketHours.IsNewEntryOpen())
-                    {
-                        _commonService.ClearEntryWatchlist("EntryCutoffReached");
-                        _logger.LogInformation("Skipping buy cycle: intraday entry cutoff reached. Time={Time} IST", candleCloseTime);
-                        continue;
-                    }
+                    //// IsOpen controls the exchange session; IsNewEntryOpen additionally
+                    //// enforces the configured 30-minute intraday entry cutoff.
+                    //if (!_marketHours.IsNewEntryOpen())
+                    //{
+                    //    _commonService.ClearEntryWatchlist("EntryCutoffReached");
+                    //    _logger.LogInformation("Skipping buy cycle: intraday entry cutoff reached. Time={Time} IST", candleCloseTime);
+                    //    continue;
+                    //}
 
                     _logger.LogInformation("Processing buy candle closing at {CandleCloseTime} IST", candleCloseTime.ToString("yyyy-MM-dd HH:mm:ss"));
 
                     var login = await _angel.GetLoginDataAsync();
                     var instruments = await _instrumentService.LoadInstruments();
                     var ownedStocks = await _commonService.GetOwnedStocksAsync();
-                    var quotes = _commonService.GetTopQuotes(
+                    var quotes = await _commonService.GetTopQuotes(
                         await _commonService.GetQuotesAsync(instruments, login.JwtToken),
                         ownedStocks,
                         _settings.Current.MaxCandidates);
 
                     await _quotePublisher.PublishSnapshotAsync(quotes);
 
-                    // Historical API is the sole candle source. Download only missing
-                    // intervals; the same JSON candle files remain the recovery cache.
-                    var candleInterval = string.IsNullOrWhiteSpace(_settings.Current.CandleInterval)
-                        ? "ONE_MINUTE" : _settings.Current.CandleInterval;
-                    var now = _commonService.GetIndianTime();
-                    var from = now.Date.AddDays(-5);
-                    var candles = await _commonService.DownloadCandlesInBatchesAsync(
-                        quotes, instruments, login.JwtToken, candleInterval, from, now,
-                        Math.Clamp(_settings.Current.CandleBatchSize, 1, 3),
-                        Math.Max(0, _settings.Current.BatchDelay));
+                    // Quote OHLC candles are persisted by GetTopQuotes and loaded from the candle store
+                    // by PlaceBuyOrders for this candle-close entry evaluation.
+                    _commonService.ConfigureEntryWatchlist(quotes, new Dictionary<string, List<Candle>>());
+                    await _commonService.PlaceBuyOrders(
+                        quotes.ToHashSet(),
+                        new Dictionary<string, List<Candle>>(),
+                        login.JwtToken);
 
-                    // Candle closes refresh entry levels. WebSocket ticks trigger entries.
-                    _commonService.ConfigureEntryWatchlist(quotes, candles);
-                    var candidateTokens = quotes
-                        .Where(q => !string.IsNullOrWhiteSpace(q.SymbolToken))
-                        .Select(q => q.SymbolToken)
-                        .Distinct(StringComparer.OrdinalIgnoreCase)
-                        .ToList();
-                    if (candidateTokens.Count > 0)
-                        await _webSocket.SubscribeAsync(candidateTokens, "NSE");
-
-                    _logger.LogInformation("TICK ENTRY WATCH READY Candidates={CandidateCount} SubscribedTokens={TokenCount}",
-                        quotes.Count, candidateTokens.Count);
+                    _logger.LogInformation("ENTRY CYCLE READY Candidates={CandidateCount}; WebSocketSubscriptions=OwnedPositionsOnly",
+                        quotes.Count);
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {

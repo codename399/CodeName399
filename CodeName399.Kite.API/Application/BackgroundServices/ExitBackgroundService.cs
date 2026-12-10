@@ -172,24 +172,22 @@ namespace CodeName399.Kite.API.Application.BackgroundServices
                 gate.Release();
             }
 
-            // Process the candle that just closed first (stop-loss decision), then
-            // evaluate the current live tick for an immediate target exit.
+            // Process the candle that just closed, then evaluate every live tick
+            // against the owned position's stop, trailing stop, and target.
             if (completedCandle != null)
                 await EvaluateClosedCandleAsync(token, completedCandle);
 
-            // Profit target is intentionally tick-driven: exit as soon as a live
-            // tick reaches it, without waiting for the current candle to close.
-            await EvaluateTargetTickAsync(token, tick);
+            await EvaluateLiveTickAsync(token, tick);
         }
 
-        private async Task EvaluateTargetTickAsync(string token, MarketTick tick)
+        private async Task EvaluateLiveTickAsync(string token, MarketTick tick)
         {
             try
             {
                 var owned = await _commonService.GetOwnedStocksAsync();
                 var trade = owned.Values.FirstOrDefault(x =>
                     string.Equals(x.SymbolToken, token, StringComparison.OrdinalIgnoreCase));
-                if (trade == null || trade.TargetPrice <= 0m || tick.Ltp < trade.TargetPrice)
+                if (trade == null)
                     return;
 
                 if (!_sellInProgress.TryAdd(token, 0))
@@ -197,7 +195,7 @@ namespace CodeName399.Kite.API.Application.BackgroundServices
 
                 try
                 {
-                    await _commonService.ProcessSellTargetTickAsync(trade, tick.Ltp, _marketClock.Now);
+                    await _commonService.ProcessSellTickAsync(trade, tick.Ltp, _marketClock.Now);
                 }
                 finally
                 {
@@ -207,7 +205,7 @@ namespace CodeName399.Kite.API.Application.BackgroundServices
             catch (Exception ex)
             {
                 _logger.LogError(ex,
-                    "Live target-tick sell evaluation failed. Token={Token} LTP={Ltp}", token, tick.Ltp);
+                    "Live tick sell evaluation failed. Token={Token} LTP={Ltp}", token, tick.Ltp);
             }
         }
 

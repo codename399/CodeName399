@@ -132,15 +132,15 @@ namespace CodeName399.Kite.API.Helpers
             }
 
             var smtpHost = GetSetting("SMTP_HOST", EnvironmentConstants.SmtpHost)
-                ?? GetSetting("Email:SmtpHost", EnvironmentConstants.EmailSmtpHost);
+                ?? GetSetting("Email:SmtpHost", EnvironmentConstants.SmtpHost);
             var smtpUser = GetSetting("SMTP_USER", EnvironmentConstants.SmtpUser)
-                ?? GetSetting("Email:SmtpUser", EnvironmentConstants.EmailSmtpUser);
+                ?? GetSetting("Email:SmtpUser", EnvironmentConstants.SmtpUser);
             var smtpPassword = GetSetting("SMTP_PASSWORD", EnvironmentConstants.SmtpPassword)
-                ?? GetSetting("Email:SmtpPassword", EnvironmentConstants.EmailSmtpPassword);
+                ?? GetSetting("Email:SmtpPassword", EnvironmentConstants.SmtpPassword);
             var smtpTo = GetSetting("SMTP_TO", EnvironmentConstants.SmtpTo)
-                ?? GetSetting("Email:SmtpTo", EnvironmentConstants.EmailSmtpTo);
+                ?? GetSetting("Email:SmtpTo", EnvironmentConstants.SmtpTo);
             var smtpPortText = GetSetting("SMTP_PORT", EnvironmentConstants.SmtpPort)
-                ?? GetSetting("Email:SmtpPort", EnvironmentConstants.EmailSmtpPort);
+                ?? GetSetting("Email:SmtpPort", EnvironmentConstants.SmtpPort);
             var smtpPort = int.TryParse(smtpPortText, out var parsedPort) ? parsedPort : 587;
 
             if (string.IsNullOrWhiteSpace(smtpHost) ||

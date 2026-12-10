@@ -247,10 +247,6 @@ namespace CodeName399.Kite.API.Services
 
                 if (!emailSent)
                 {
-                    _logger.LogWarning(
-                        "Daily summary email was not sent. LastDailySummarySent will not be updated so the scheduler can retry. Trades={Trades}",
-                        trades.Count
-                    );
                     return false;
                 }
 

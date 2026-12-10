@@ -1,12 +1,17 @@
-fetch all actively traded quotes having price<=20
-download candles from angel one candle api and remove all other candle builder related codes
-entry price = lowest price in last 10 candles
-enter when ltp = entry price
+fetch all actively traded quotes having price>10
+remove all code related to downloading candles
+create candle using ohlc data present inside quote
+create file to store candle for each stock
+append new candles to the respective file
+lowest price change = lowest price in last 10 1minute candles
+enter when candle closes where ema9 crosses above ema21
+use attached file for ema calculation
 reevaluate on every candle close
 q1 = fetch max affordable quantity at available balance
 q2 = fetch max available quantity in market at entry price
 quantity = minimum of q1 and q2
-if quantity * 0.01 > buy charges + sell charges then enter else reject
-use target as entry price + 0.01
-use stop loss as entry price - 0.02
-remove trailing stop and its related code and configuration and fields
+if quantity * lowestpricechange > buy charges + sell charges then enter else reject
+use trailing stop after entry price + lowestpricechange
+use stop loss as entry price - lowestpricechange*2
+put stop loss and trailing stop behind feature flags
+include ema details in buy and sell emails
