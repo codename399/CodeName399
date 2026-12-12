@@ -96,18 +96,17 @@ namespace CodeName399.Kite.API.Application.BackgroundServices
                     var instruments = await _instrumentService.LoadInstruments();
                     var ownedStocks = await _commonService.GetOwnedStocksAsync();
                     var fetchedQuotes = await _commonService.GetQuotesAsync(instruments, login.JwtToken);
-                    var quotes = await _commonService.GetTopQuotes(
+                    var (quotes, candles) = await _commonService.GetTopQuotes(
                         fetchedQuotes,
                         ownedStocks,
                         _settings.Current.MaxCandidates);
 
                     await _quotePublisher.PublishSnapshotAsync(quotes);
 
-                    // Historical candles are loaded or downloaded from the candle store for this candle-close entry evaluation.
-                    _commonService.ConfigureEntryWatchlist(quotes, new Dictionary<string, List<Candle>>());
+                    _commonService.ConfigureEntryWatchlist(quotes, candles);
                     await _commonService.PlaceBuyOrders(
                         quotes.ToHashSet(),
-                        new Dictionary<string, List<Candle>>(),
+                        candles,
                         login.JwtToken);
 
                     _logger.LogInformation("ENTRY CYCLE READY Candidates={CandidateCount}; WebSocketSubscriptions=OwnedPositionsOnly",

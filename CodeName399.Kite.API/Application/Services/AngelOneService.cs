@@ -302,7 +302,6 @@ public partial class AngelOneService : IAngelOneService
                 .GroupBy(c => c!.Timestamp)
                 .Select(g => g.Last()!)
                 .OrderBy(c => c.Timestamp)
-                .TakeLast(500)
                 .ToList();
 
             _logger.LogDebug("Downloaded {Count} candles. Token={Token}, Interval={Interval}, From={From}, To={To}",

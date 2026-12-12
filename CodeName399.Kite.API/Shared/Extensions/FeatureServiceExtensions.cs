@@ -70,6 +70,7 @@ namespace CodeName399.Extensions
             services.AddSingleton<CommonService>();
             services.AddSingleton<MarketQuotePublisher>();
             services.AddSingleton<CandleFileStoreService>();
+            services.AddSingleton<HistoricalDataService>();
         }
 
         public static void AddScopedServiceDependencies(this IServiceCollection services)

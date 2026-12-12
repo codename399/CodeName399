@@ -39,6 +39,8 @@ namespace CodeName399.Kite.API.Application.Services
 
         private readonly CandleFileStoreService _candleStore;
 
+        private readonly HistoricalDataService _historicalData;
+
         protected readonly IBrokerageCalculatorService _brokerage;
 
         private static readonly TimeZoneInfo IndianTimeZone =
@@ -80,7 +82,8 @@ namespace CodeName399.Kite.API.Application.Services
         TradeCloseHistoryStore tradeCloseStore,
         IAngelWebSocketClient webSocket,
         MarketQuotePublisher quotePublisher,
-        CandleFileStoreService candleStore
+        CandleFileStoreService candleStore,
+        HistoricalDataService historicalData
         )
         {
             _logger = logger;
@@ -96,6 +99,7 @@ namespace CodeName399.Kite.API.Application.Services
             _webSocket = webSocket;
             _quotePublisher = quotePublisher;
             _candleStore = candleStore;
+            _historicalData = historicalData;
         }
 
         public DateTime GetIndianTime()
@@ -306,7 +310,7 @@ namespace CodeName399.Kite.API.Application.Services
             return true;
         }
 
-        public async Task<List<MarketQuoteData>> GetTopQuotes(
+        public async Task<(List<MarketQuoteData> Quotes, Dictionary<string, List<Candle>> Candles)> GetTopQuotes(
             List<MarketQuoteData> quotes,
             Dictionary<string, TradeOrder> ownedStocks,
             int count)
@@ -321,52 +325,31 @@ namespace CodeName399.Kite.API.Application.Services
                 .ToList();
 
             const string interval = "ONE_MINUTE";
+            var candlesByToken = new Dictionary<string, List<Candle>>(StringComparer.OrdinalIgnoreCase);
             foreach (var quote in topQuotes)
             {
-                await UpdateQuoteIndicators(quote, interval);
+                candlesByToken[quote.SymbolToken] = await UpdateQuoteIndicators(quote, interval);
             }
 
-            return topQuotes;
+            return (topQuotes, candlesByToken);
         }
 
-        private async Task UpdateQuoteIndicators(MarketQuoteData quote, string interval)
+        private async Task<List<Candle>> UpdateQuoteIndicators(MarketQuoteData quote, string interval)
         {
-            var candles = await _candleStore.GetAsync(quote.SymbolToken, quote.TradingSymbol, interval);
-
-            var now = GetIndianTime();
-            var latest = candles.Count == 0 ? DateTime.MinValue : candles[^1].Timestamp;
-            if (candles.Count == 0 || now - latest >= TimeSpan.FromMinutes(1))
+            List<Candle> candles;
+            try
             {
-                try
-                {
-                    var downloaded = await _angel.DownloadHistoricalCandlesAsync(
-                        quote.SymbolToken,
-                        interval,
-                        exchange: quote.Exchange);
-                    if (downloaded.Count > 0)
-                    {
-                        await _candleStore.SaveAsync(quote.SymbolToken, quote.TradingSymbol, interval, downloaded);
-                        candles = await _candleStore.GetAsync(quote.SymbolToken, quote.TradingSymbol, interval);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "HISTORICAL CANDLE DOWNLOAD FAILED Symbol={Symbol} Token={Token} Interval={Interval}",
-                        quote.TradingSymbol, quote.SymbolToken, interval);
-                }
-            }
-
-            // EMA9 for the previous candle requires at least 9 candles before the latest one.
-            // 10 candles provide current and previous-candle EMA5/EMA9 values.
-            if (candles == null || candles.Count < 10)
-            {
-                _logger.LogDebug(
-                    "Skipping indicator update for {Symbol} (token {Token}): {Count} {Interval} candles; 10 including the live candle required.",
-                    quote.TradingSymbol,
+                candles = await _historicalData.GetOrRefreshAsync(
                     quote.SymbolToken,
-                    candles?.Count ?? 0,
-                    interval);
-                return;
+                    quote.TradingSymbol,
+                    interval,
+                    quote.Exchange);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "HISTORICAL CANDLE DOWNLOAD FAILED Symbol={Symbol} Token={Token} Interval={Interval}",
+                    quote.TradingSymbol, quote.SymbolToken, interval);
+                candles = await _candleStore.GetAsync(quote.SymbolToken, quote.TradingSymbol, interval);
             }
 
             var orderedCandles = candles
@@ -377,8 +360,18 @@ namespace CodeName399.Kite.API.Application.Services
                 .TakeLast(500)
                 .ToList();
 
+            // EMA9 for the previous candle requires at least 9 candles before the latest one.
+            // 10 candles provide current and previous-candle EMA5/EMA9 values.
             if (orderedCandles.Count < 10)
-                return;
+            {
+                _logger.LogDebug(
+                    "Skipping indicator update for {Symbol} (token {Token}): {Count} {Interval} candles; 10 including the live candle required.",
+                    quote.TradingSymbol,
+                    quote.SymbolToken,
+                    orderedCandles.Count,
+                    interval);
+                return orderedCandles;
+            }
 
             var completedCandles = orderedCandles.Take(orderedCandles.Count - 1).ToList();
             var previousCandles = completedCandles.Take(completedCandles.Count - 1).ToList();
@@ -401,6 +394,8 @@ namespace CodeName399.Kite.API.Application.Services
                 quote.PreviousCandleEma5,
                 quote.PreviousCandleEma9,
                 quote.ChoppinessIndex);
+
+            return orderedCandles;
         }
 
         public void ConfigureEntryWatchlist(IEnumerable<MarketQuoteData> quotes, Dictionary<string, List<Candle>> candles)
@@ -449,8 +444,8 @@ namespace CodeName399.Kite.API.Application.Services
                         }
                         var quoteCandles = candles.TryGetValue(quote.SymbolToken, out var loadedCandles)
                             ? loadedCandles
-                            : await _candleStore.GetAsync(
-                                quote.SymbolToken, quote.TradingSymbol, "ONE_MINUTE");
+                            : await _historicalData.GetOrRefreshAsync(
+                                quote.SymbolToken, quote.TradingSymbol, "ONE_MINUTE", quote.Exchange);
 
                         // Evaluate the completed-candle EMA5/EMA9 crossover and pullback on every candle close.
                         var entrySatisfied = EntryStrategyService.TryGetEntryReason(
