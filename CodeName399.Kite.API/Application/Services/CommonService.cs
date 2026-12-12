@@ -323,31 +323,6 @@ namespace CodeName399.Kite.API.Application.Services
             const string interval = "ONE_MINUTE";
             foreach (var quote in topQuotes)
             {
-                if (quote.Open > 0m && quote.High > 0m && quote.Low > 0m
-                    && quote.Close > 0m && quote.High >= quote.Low)
-                {
-                    var marketTime = quote.QuoteTimeUtc == default
-                        ? GetIndianTime()
-                        : TimeZoneInfo.ConvertTimeFromUtc(quote.QuoteTimeUtc, IndianTimeZone);
-                    var candle = new Candle
-                    {
-                        Timestamp = new DateTime(marketTime.Year, marketTime.Month, marketTime.Day, marketTime.Hour, marketTime.Minute, 0,
-                            DateTimeKind.Unspecified),
-                        Open = quote.Open,
-                        High = quote.High,
-                        Low = quote.Low,
-                        Close = quote.Close,
-                        Volume = quote.DayVolume
-                    };
-                    await _candleStore.SaveAsync(quote.SymbolToken, quote.TradingSymbol, interval, [candle]);
-                }
-                else
-                {
-                    _logger.LogWarning(
-                        "QUOTE CANDLE NOT SAVED Symbol={Symbol} Token={Token} Reason=InvalidOHLC Open={Open} High={High} Low={Low} Close={Close}",
-                        quote.TradingSymbol, quote.SymbolToken, quote.Open, quote.High, quote.Low, quote.Close);
-                }
-
                 await UpdateQuoteIndicators(quote, interval);
             }
 
