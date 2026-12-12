@@ -17,6 +17,7 @@ namespace CodeName399.Kite.API.Models
         public decimal TrailingStopLoss { get; set; }
         public decimal TotalInvestment { get; set; }
         public DateTime EntryTime { get; set; }
+        public decimal Ema5 { get; set; }
         public decimal Ema9 { get; set; }
         public decimal Ema21 { get; set; }
         public string EntryReason { get; set; } = "";

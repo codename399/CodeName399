@@ -358,12 +358,35 @@ namespace CodeName399.Kite.API.Application.Services
         {
             var candles = await _candleStore.GetAsync(quote.SymbolToken, quote.TradingSymbol, interval);
 
-            // EMA21 for the previous candle requires at least 21 candles before the latest one.
-            // 22 candles therefore provide current and previous-candle EMA9/EMA21 values.
-            if (candles == null || candles.Count < 23)
+            var now = GetIndianTime();
+            var latest = candles.Count == 0 ? DateTime.MinValue : candles[^1].Timestamp;
+            if (candles.Count == 0 || now - latest >= TimeSpan.FromMinutes(1))
+            {
+                try
+                {
+                    var downloaded = await _angel.DownloadHistoricalCandlesAsync(
+                        quote.SymbolToken,
+                        interval,
+                        exchange: quote.Exchange);
+                    if (downloaded.Count > 0)
+                    {
+                        await _candleStore.SaveAsync(quote.SymbolToken, quote.TradingSymbol, interval, downloaded);
+                        candles = await _candleStore.GetAsync(quote.SymbolToken, quote.TradingSymbol, interval);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "HISTORICAL CANDLE DOWNLOAD FAILED Symbol={Symbol} Token={Token} Interval={Interval}",
+                        quote.TradingSymbol, quote.SymbolToken, interval);
+                }
+            }
+
+            // EMA9 for the previous candle requires at least 9 candles before the latest one.
+            // 10 candles provide current and previous-candle EMA5/EMA9 values.
+            if (candles == null || candles.Count < 10)
             {
                 _logger.LogDebug(
-                    "Skipping indicator update for {Symbol} (token {Token}): {Count} {Interval} candles; 23 including the live candle required.",
+                    "Skipping indicator update for {Symbol} (token {Token}): {Count} {Interval} candles; 10 including the live candle required.",
                     quote.TradingSymbol,
                     quote.SymbolToken,
                     candles?.Count ?? 0,
@@ -379,27 +402,29 @@ namespace CodeName399.Kite.API.Application.Services
                 .TakeLast(500)
                 .ToList();
 
-            if (orderedCandles.Count < 23)
+            if (orderedCandles.Count < 10)
                 return;
 
             var completedCandles = orderedCandles.Take(orderedCandles.Count - 1).ToList();
             var previousCandles = completedCandles.Take(completedCandles.Count - 1).ToList();
 
+            quote.Ema5 = Math.Round(EmaCalculator.Calculate(completedCandles.Select(c => c.Close).ToList(), 5), 6, MidpointRounding.AwayFromZero);
+            quote.PreviousCandleEma5 = Math.Round(EmaCalculator.Calculate(previousCandles.Select(c => c.Close).ToList(), 5), 6, MidpointRounding.AwayFromZero);
             quote.Ema9 = Math.Round(EmaCalculator.Calculate(completedCandles.Select(c => c.Close).ToList(), 9), 6, MidpointRounding.AwayFromZero);
-            quote.Ema21 = Math.Round(EmaCalculator.Calculate(completedCandles.Select(c => c.Close).ToList(), 21), 6, MidpointRounding.AwayFromZero);
+            quote.Ema21 = 0m;
             quote.PreviousCandleEma9 = Math.Round(EmaCalculator.Calculate(previousCandles.Select(c => c.Close).ToList(), 9), 6, MidpointRounding.AwayFromZero);
-            quote.PreviousCandleEma21 = Math.Round(EmaCalculator.Calculate(previousCandles.Select(c => c.Close).ToList(), 21), 6, MidpointRounding.AwayFromZero);
+            quote.PreviousCandleEma21 = 0m;
 
             _logger.LogDebug(
-                "Updated quote indicators for {Symbol} ({Token}) using {Count} {Interval} candles: EMA9={Ema9}, EMA21={Ema21}, PreviousEMA9={PreviousEma9}, PreviousEMA21={PreviousEma21}, Choppiness={Choppiness}",
+                "Updated quote indicators for {Symbol} ({Token}) using {Count} {Interval} candles: EMA5={Ema5}, EMA9={Ema9}, PreviousEMA5={PreviousEma5}, PreviousEMA9={PreviousEma9}, Choppiness={Choppiness}",
                 quote.TradingSymbol,
                 quote.SymbolToken,
                 orderedCandles.Count,
                 interval,
+                quote.Ema5,
                 quote.Ema9,
-                quote.Ema21,
+                quote.PreviousCandleEma5,
                 quote.PreviousCandleEma9,
-                quote.PreviousCandleEma21,
                 quote.ChoppinessIndex);
         }
 
@@ -452,7 +477,7 @@ namespace CodeName399.Kite.API.Application.Services
                             : await _candleStore.GetAsync(
                                 quote.SymbolToken, quote.TradingSymbol, "ONE_MINUTE");
 
-                        // Evaluate the completed-candle EMA9/EMA21 crossover on every candle close.
+                        // Evaluate the completed-candle EMA5/EMA9 crossover and pullback on every candle close.
                         var entrySatisfied = EntryStrategyService.TryGetEntryReason(
                             quote, quoteCandles, out var entryPrice, out var entryReason);
                         _logger.LogInformation(

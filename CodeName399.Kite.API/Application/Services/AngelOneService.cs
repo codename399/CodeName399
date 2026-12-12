@@ -5,6 +5,7 @@ using CodeName399.Kite.API.Helpers;
 using CodeName399.Kite.API.Models;
 using CodeName399.Kite.API.Models.Enum;
 using CodeName399.Kite.API.Models.WebSocketOrder;
+using CodeName399.Kite.API.Models.Indicator;
 using DatabaseRepository.Common.Utilities;
 using Microsoft.Extensions.Options;
 using System.Text.Json;
@@ -233,6 +234,108 @@ public partial class AngelOneService : IAngelOneService
         }
 
         return request;
+    }
+
+    public async Task<List<Candle>> DownloadHistoricalCandlesAsync(
+        string symbolToken,
+        string interval = "ONE_MINUTE",
+        DateTime? fromDate = null,
+        DateTime? toDate = null,
+        string exchange = "NSE",
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(symbolToken)) return [];
+
+        var login = await GetLoginDataAsync();
+        var to = toDate ?? GetMarketTime();
+        var from = fromDate ?? interval switch
+        {
+            "ONE_MINUTE" => to.AddDays(-3),
+            "FIVE_MINUTE" => to.AddDays(-7),
+            "FIFTEEN_MINUTE" => to.AddDays(-20),
+            "THIRTY_MINUTE" => to.AddDays(-40),
+            "ONE_HOUR" => to.AddDays(-90),
+            "ONE_DAY" => to.AddYears(-1),
+            _ => to.AddDays(-7)
+        };
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, AngelApiUrlConstant.historicalDataUrl);
+        request.AddAngelOneHeaders(_options, login.JwtToken);
+        request.AddContent(new
+        {
+            exchange,
+            symboltoken = symbolToken,
+            interval,
+            fromdate = from.ToString("yyyy-MM-dd HH:mm"),
+            todate = to.ToString("yyyy-MM-dd HH:mm")
+        });
+
+        try
+        {
+            var result = await _requestHelper.SendAsync<HistoricalDataResponse>(request);
+            if (!result.Status || result.Data == null || result.Data.Count == 0) return [];
+
+            var candles = result.Data
+                .Where(x => x.Count >= 6)
+                .Select(x =>
+                {
+                    try
+                    {
+                        return new Candle
+                        {
+                            Timestamp = x[0].GetDateTime(),
+                            Open = x[1].GetDecimal(),
+                            High = x[2].GetDecimal(),
+                            Low = x[3].GetDecimal(),
+                            Close = x[4].GetDecimal(),
+                            Volume = x[5].GetDecimal()
+                        };
+                    }
+                    catch
+                    {
+                        return null;
+                    }
+                })
+                .Where(c => c != null)
+                .Where(c => c!.Open > 0m && c.High > 0m && c.Low > 0m
+                    && c.Close > 0m && c.High >= c.Low && c.Volume >= 0m)
+                .GroupBy(c => c!.Timestamp)
+                .Select(g => g.Last()!)
+                .OrderBy(c => c.Timestamp)
+                .TakeLast(500)
+                .ToList();
+
+            _logger.LogDebug("Downloaded {Count} candles. Token={Token}, Interval={Interval}, From={From}, To={To}",
+                candles.Count, symbolToken, interval, from, to);
+            return candles;
+        }
+        catch (AngelApiException ex)
+        {
+            _logger.LogError(ex, "Failed to download historical data. Token={Token}, Interval={Interval}, Status={Status}, Response={Response}",
+                symbolToken, interval, ex.StatusCode, ex.Response);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Unexpected error downloading historical data. Token={Token}, Interval={Interval}", symbolToken, interval);
+            return [];
+        }
+    }
+
+    private DateTime GetMarketTime()
+    {
+        var marketTimeZoneId = _tradingSettingsProvider.Current.MarketTimeZoneId;
+        try
+        {
+            var timeZone = TimeZoneInfo.FindSystemTimeZoneById(marketTimeZoneId);
+            return TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, timeZone);
+        }
+        catch
+        {
+            var timeZone = TimeZoneInfo.FindSystemTimeZoneById(
+                OperatingSystem.IsWindows() ? "India Standard Time" : "Asia/Kolkata");
+            return TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, timeZone);
+        }
     }
 
     public async Task<decimal> GetAvailableBalanceAsync()

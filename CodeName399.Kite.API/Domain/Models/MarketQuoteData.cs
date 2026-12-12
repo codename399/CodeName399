@@ -27,6 +27,8 @@ namespace CodeName399.Kite.API.Models
         public decimal Low { get; set; }
         public decimal Close { get; set; }
         public decimal PercentChange { get; set; }
+        public decimal Ema5 { get; set; }
+        public decimal PreviousCandleEma5 { get; set; }
         public decimal Ema9 { get; set; }
         public decimal Ema21 { get; set; }
         public decimal PreviousCandleEma9 { get; set; }
@@ -58,6 +60,7 @@ namespace CodeName399.Kite.API.Models
                 EntryPrice = quote.Ltp,
                 StopLoss = quote.StopLoss, // Set the stop loss as needed
                 EntryTime = DateTime.UtcNow,
+                Ema5 = quote.Ema5,
                 Ema9 = quote.Ema9,
                 Ema21 = quote.Ema21,
                 ChoppinessIndex = quote.ChoppinessIndex,

@@ -1,10 +1,19 @@
 using CodeName399.Kite.API.Models;
 using CodeName399.Kite.API.Models.Enum;
 using CodeName399.Kite.API.Models.WebSocketOrder;
+using CodeName399.Kite.API.Models.Indicator;
 
 public interface IAngelOneService
 {
     Task<AngelOneLoginData> GetLoginDataAsync();
+
+    Task<List<Candle>> DownloadHistoricalCandlesAsync(
+        string symbolToken,
+        string interval = "ONE_MINUTE",
+        DateTime? fromDate = null,
+        DateTime? toDate = null,
+        string exchange = "NSE",
+        CancellationToken cancellationToken = default);
 
     Task<decimal> GetAvailableBalanceAsync();
 
