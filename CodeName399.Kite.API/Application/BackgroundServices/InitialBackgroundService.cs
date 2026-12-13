@@ -1,9 +1,10 @@
-namespace CodeName399.Kite.API.Application.BackgroundServices
+﻿namespace CodeName399.Kite.API.Application.BackgroundServices
 {
     using CodeName399.Kite.API.Application.Services;
     using CodeName399.Kite.API.Services;
     using CodeName399.Kite.API.Services.Interface;
     using CodeName399.Kite.API.Models.Indicator;
+    using CodeName399.Kite.API.Models;
 
     public class InitialBackgroundService : BackgroundService
     {
@@ -14,6 +15,8 @@ namespace CodeName399.Kite.API.Application.BackgroundServices
         private readonly TradingSettingsProvider _settings;
         private readonly IMarketHoursService _marketHours;
         private readonly MarketQuotePublisher _quotePublisher;
+        private List<Instrument>? _candidateInstruments;
+        private bool _candidateUniverseInitialized;
 
         public InitialBackgroundService(
             ILogger<InitialBackgroundService> logger,
@@ -74,32 +77,67 @@ namespace CodeName399.Kite.API.Application.BackgroundServices
 
                     var candleCloseTime = nextCandleClose;
                     nextCandleClose = nextCandleClose.AddMinutes(1);
-                    //if (!_marketHours.IsOpen())
-                    //{
-                    //    _commonService.ClearEntryWatchlist("MarketClosed");
-                    //    _logger.LogDebug("Skipping buy cycle: market is closed. Time={Time} IST", candleCloseTime);
-                    //    continue;
-                    //}
+                    if (!_marketHours.IsOpen())
+                    {
+                        _logger.LogDebug("Skipping buy cycle: market is closed. Time={Time} IST", candleCloseTime);
+                        continue;
+                    }
 
-                    //// IsOpen controls the exchange session; IsNewEntryOpen additionally
-                    //// enforces the configured 30-minute intraday entry cutoff.
-                    //if (!_marketHours.IsNewEntryOpen())
-                    //{
-                    //    _commonService.ClearEntryWatchlist("EntryCutoffReached");
-                    //    _logger.LogInformation("Skipping buy cycle: intraday entry cutoff reached. Time={Time} IST", candleCloseTime);
-                    //    continue;
-                    //}
+                    // IsOpen controls the exchange session; IsNewEntryOpen additionally
+                    // enforces the configured 30-minute intraday entry cutoff.
+                    if (!_marketHours.IsNewEntryOpen())
+                    {
+                        _logger.LogInformation("Skipping buy cycle: intraday entry cutoff reached. Time={Time} IST", candleCloseTime);
+                        continue;
+                    }
 
                     _logger.LogInformation("Processing buy candle closing at {CandleCloseTime} IST", candleCloseTime.ToString("yyyy-MM-dd HH:mm:ss"));
 
                     var login = await _angel.GetLoginDataAsync();
-                    var instruments = await _instrumentService.LoadInstruments();
                     var ownedStocks = await _commonService.GetOwnedStocksAsync();
-                    var fetchedQuotes = await _commonService.GetQuotesAsync(instruments, login.JwtToken);
-                    var (quotes, candles) = await _commonService.GetTopQuotes(
-                        fetchedQuotes,
-                        ownedStocks,
-                        _settings.Current.MaxCandidates);
+
+                    List<MarketQuoteData> quotes;
+                    Dictionary<string, List<Candle>> candles;
+
+                    if (!_candidateUniverseInitialized)
+                    {
+                        // Full instrument master and quote scan only on the first cycle.
+                        var instruments = await _instrumentService.LoadInstruments();
+                        var allQuotes = await _commonService.GetQuotesAsync(instruments, login.JwtToken);
+                        var initial = await _commonService.GetTopQuotes(
+                            allQuotes,
+                            ownedStocks,
+                            _settings.Current.MaxCandidates);
+
+                        var instrumentByToken = instruments
+                            .Where(x => !string.IsNullOrWhiteSpace(x.token))
+                            .ToDictionary(x => x.token, StringComparer.OrdinalIgnoreCase);
+
+                        _candidateInstruments = initial.Quotes
+                            .Where(q => instrumentByToken.ContainsKey(q.SymbolToken))
+                            .Select(q => instrumentByToken[q.SymbolToken])
+                            .ToList();
+                        _candidateUniverseInitialized = true;
+
+                        quotes = initial.Quotes;
+                        candles = initial.Candles;
+
+                        _logger.LogInformation(
+                            "INITIAL CANDIDATE UNIVERSE CREATED Candidates={CandidateCount}; full instrument/quote scan will not repeat during this service run.",
+                            _candidateInstruments.Count);
+                    }
+                    else
+                    {
+                        // Refresh only the cached candidate instruments on later cycles.
+                        var candidateQuotes = _candidateInstruments!.Count == 0
+                            ? new List<MarketQuoteData>()
+                            : await _commonService.GetQuotesAsync(_candidateInstruments, login.JwtToken);
+
+                        (quotes, candles) = await _commonService.GetTopQuotes(
+                            candidateQuotes,
+                            ownedStocks,
+                            _settings.Current.MaxCandidates);
+                    }
 
                     await _quotePublisher.PublishSnapshotAsync(quotes);
 

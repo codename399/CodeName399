@@ -1,4 +1,4 @@
-namespace CodeName399.Kite.API.Application.Services
+﻿namespace CodeName399.Kite.API.Application.Services
 {
     using System.Globalization;
     using CodeName399.Kite.API.Constants;
@@ -719,50 +719,22 @@ namespace CodeName399.Kite.API.Application.Services
 
         private decimal GetLowestPriceChange(MarketQuoteData quote, List<Candle> candles)
         {
-            var candleCount = Math.Clamp(_settings.Current.ChargeCoverLowestPriceChangeCandles > 0
-                ? _settings.Current.ChargeCoverLowestPriceChangeCandles
-                : 10, 1, 100);
-            var completed = (candles ?? new List<Candle>())
-                .Where(c => c.Close > 0m)
-                .OrderBy(c => c.Timestamp)
-                .ToList();
-
-            // Exclude the currently forming candle. Historical data is timestamped in market time.
-            var now = GetIndianTime();
-            if (completed.Count > 0)
-            {
-                var latest = completed[^1];
-                if (latest.Timestamp > now || now - latest.Timestamp < TimeSpan.FromSeconds(55))
-                    completed.RemoveAt(completed.Count - 1);
-            }
-
-            if (completed.Count < candleCount)
-            {
-                _logger.LogWarning("ORDER BLOCKED Symbol={Symbol} Gate=LowestPriceChange Reason=InsufficientCompletedOneMinuteCandles Required={Required} Available={Available}", quote.TradingSymbol, candleCount, completed.Count);
+            if (quote == null || quote.Ltp <= 0m)
                 return 0m;
-            }
 
-            var recent = completed.TakeLast(candleCount).ToList();
-            // Consider bullish candle bodies; use the smallest positive body change
-            // as the conservative expected move for charge-cover and stop calculations.
-            var positiveChanges = recent
-                .Select(c => c.Close - c.Open)
-                .Where(change => change > 0m)
-                .ToList();
+            // Fixed expected move: 0.1% of the current LTP.
+            var lowestPriceChange = Math.Round(
+                quote.Ltp * 0.001m,
+                6,
+                MidpointRounding.AwayFromZero);
 
-            if (positiveChanges.Count == 0)
-            {
-                _logger.LogWarning(
-                    "ORDER BLOCKED Symbol={Symbol} Gate=LowestPriceChange Reason=NoPositiveCandleBodyChanges CandleCount={CandleCount} PositiveChangeCount=0",
-                    quote.TradingSymbol, candleCount);
-                return 0m;
-            }
-
-            var lowestPositiveChange = positiveChanges.Min();
             _logger.LogInformation(
-                "CHARGE COVER LOWEST POSITIVE PRICE CHANGE Symbol={Symbol} CandleCount={CandleCount} PositiveChangeCount={PositiveChangeCount} LowestPositiveChange={LowestPositiveChange:F6} LastClose={LastClose:F4} FirstOpen={FirstOpen:F4}",
-                quote.TradingSymbol, candleCount, positiveChanges.Count, lowestPositiveChange, recent[^1].Close, recent[0].Open);
-            return lowestPositiveChange;
+                "LOWEST PRICE CHANGE Symbol={Symbol} LTP={Ltp:F4} Percentage=0.1 LowestPriceChange={LowestPriceChange:F6}",
+                quote.TradingSymbol,
+                quote.Ltp,
+                lowestPriceChange);
+
+            return lowestPriceChange;
         }
 
         private static List<MarketQuoteDepthLevel> GetValidAskLevels(MarketQuoteData quote)
