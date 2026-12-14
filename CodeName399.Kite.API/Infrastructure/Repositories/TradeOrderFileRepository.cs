@@ -41,7 +41,7 @@ public sealed class TradeOrderFileRepository : ITradeOrderFileRepository
         var id = EnsureTradeId(trade);
         var record = trade;
         var target = FilePath(id);
-        var temp = target + ".tmp";
+        var temp = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
         var json = JsonSerializer.Serialize(record, _jsonOptions);
 
         await _ioLock.WaitAsync();
@@ -59,24 +59,32 @@ public sealed class TradeOrderFileRepository : ITradeOrderFileRepository
 
     private async Task<List<TradeOrder>> ReadAllAsync()
     {
-        var result = new List<TradeOrder>();
-        foreach (var path in Directory.EnumerateFiles(_rootPath, "trade-*.json", SearchOption.TopDirectoryOnly))
+        await _ioLock.WaitAsync();
+        try
         {
-            try
+            var result = new List<TradeOrder>();
+            foreach (var path in Directory.EnumerateFiles(_rootPath, "trade-*.json", SearchOption.TopDirectoryOnly))
             {
-                var json = await File.ReadAllTextAsync(path);
-                var record = JsonSerializer.Deserialize<TradeOrder>(json, _jsonOptions);
-                if (record == null) continue;
-                var trade = record;
-                trade.Symbol = trade.Symbol.Trim().ToUpperInvariant();
-                result.Add(trade);
+                try
+                {
+                    var json = await File.ReadAllTextAsync(path);
+                    var record = JsonSerializer.Deserialize<TradeOrder>(json, _jsonOptions);
+                    if (record == null) continue;
+                    var trade = record;
+                    trade.Symbol = trade.Symbol.Trim().ToUpperInvariant();
+                    result.Add(trade);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Unable to read trade recovery file {Path}", path);
+                }
             }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Unable to read trade recovery file {Path}", path);
-            }
+            return result;
         }
-        return result;
+        finally
+        {
+            _ioLock.Release();
+        }
     }
 
     public async Task SaveAsync(TradeOrder trade)

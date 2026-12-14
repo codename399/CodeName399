@@ -69,6 +69,7 @@ namespace CodeName399.Extensions
             services.AddSingleton<PaperPortfolioService>();
             services.AddSingleton<CommonService>();
             services.AddSingleton<MarketQuotePublisher>();
+            services.AddSingleton<MarketCandleBuilder>();
             services.AddSingleton<CandleFileStoreService>();
             services.AddSingleton<HistoricalDataService>();
         }
@@ -91,6 +92,7 @@ namespace CodeName399.Extensions
             services.AddSignalR();
             //services.AddHostedService<RawMarketDataArchiveHostedService>();
             services.AddHostedService<MarketQuotePublisher>(sp => sp.GetRequiredService<MarketQuotePublisher>());
+            services.AddHostedService<MarketCandleBuilder>(sp => sp.GetRequiredService<MarketCandleBuilder>());
             services.AddHostedService<AngelWebSocketBackgroundService>();
             services.AddHostedService<OrderWebSocketBackgroundService>();
             services.AddHostedService<InitialBackgroundService>();

@@ -5,6 +5,7 @@
     using CodeName399.Kite.API.Services.Interface;
     using CodeName399.Kite.API.Models.Indicator;
     using CodeName399.Kite.API.Models;
+    using CodeName399.Kite.API.WebSocket.Interface;
 
     public class InitialBackgroundService : BackgroundService
     {
@@ -15,6 +16,7 @@
         private readonly TradingSettingsProvider _settings;
         private readonly IMarketHoursService _marketHours;
         private readonly MarketQuotePublisher _quotePublisher;
+        private readonly IAngelWebSocketClient _webSocket;
         private List<Instrument>? _candidateInstruments;
         private bool _candidateUniverseInitialized;
 
@@ -25,7 +27,8 @@
             IAngelOneService angel,
             TradingSettingsProvider settings,
             IMarketHoursService marketHours,
-            MarketQuotePublisher quotePublisher)
+            MarketQuotePublisher quotePublisher,
+            IAngelWebSocketClient webSocket)
         {
             _logger = logger;
             _commonService = commonService;
@@ -34,6 +37,7 @@
             _settings = settings;
             _marketHours = marketHours;
             _quotePublisher = quotePublisher;
+            _webSocket = webSocket;
         }
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -93,7 +97,6 @@
 
                     _logger.LogInformation("Processing buy candle closing at {CandleCloseTime} IST", candleCloseTime.ToString("yyyy-MM-dd HH:mm:ss"));
 
-                    var login = await _angel.GetLoginDataAsync();
                     var ownedStocks = await _commonService.GetOwnedStocksAsync();
 
                     List<MarketQuoteData> quotes;
@@ -101,13 +104,16 @@
 
                     if (!_candidateUniverseInitialized)
                     {
-                        // Full instrument master and quote scan only on the first cycle.
+                        // Use the REST quote scan only to choose the initial candidate universe.
+                        // Minute quotes and candles are then maintained from WebSocket ticks.
+                        var login = await _angel.GetLoginDataAsync();
                         var instruments = await _instrumentService.LoadInstruments();
                         var allQuotes = await _commonService.GetQuotesAsync(instruments, login.JwtToken);
                         var initial = await _commonService.GetTopQuotes(
                             allQuotes,
                             ownedStocks,
-                            _settings.Current.MaxCandidates);
+                            _settings.Current.MaxCandidates,
+                            candleCloseTime);
 
                         var instrumentByToken = instruments
                             .Where(x => !string.IsNullOrWhiteSpace(x.token))
@@ -117,6 +123,12 @@
                             .Where(q => instrumentByToken.ContainsKey(q.SymbolToken))
                             .Select(q => instrumentByToken[q.SymbolToken])
                             .ToList();
+                        foreach (var exchangeGroup in _candidateInstruments
+                            .Where(x => !string.IsNullOrWhiteSpace(x.exch_seg) && !string.IsNullOrWhiteSpace(x.token))
+                            .GroupBy(x => x.exch_seg, StringComparer.OrdinalIgnoreCase))
+                        {
+                            await _webSocket.SubscribeAsync(exchangeGroup.Select(x => x.token), exchangeGroup.Key);
+                        }
                         _candidateUniverseInitialized = true;
 
                         quotes = initial.Quotes;
@@ -128,15 +140,19 @@
                     }
                     else
                     {
-                        // Refresh only the cached candidate instruments on later cycles.
-                        var candidateQuotes = _candidateInstruments!.Count == 0
-                            ? new List<MarketQuoteData>()
-                            : await _commonService.GetQuotesAsync(_candidateInstruments, login.JwtToken);
+                        // Candidate quote values and minute candles now come from the WebSocket stream.
+                        var candidateTokens = _candidateInstruments!
+                            .Select(x => x.token)
+                            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                        var candidateQuotes = _quotePublisher.GetSnapshot()
+                            .Where(q => candidateTokens.Contains(q.SymbolToken))
+                            .ToList();
 
                         (quotes, candles) = await _commonService.GetTopQuotes(
                             candidateQuotes,
                             ownedStocks,
-                            _settings.Current.MaxCandidates);
+                            _settings.Current.MaxCandidates,
+                            candleCloseTime);
                     }
 
                     await _quotePublisher.PublishSnapshotAsync(quotes);
@@ -144,10 +160,9 @@
                     _commonService.ConfigureEntryWatchlist(quotes, candles);
                     await _commonService.PlaceBuyOrders(
                         quotes.ToHashSet(),
-                        candles,
-                        login.JwtToken);
+                        candles);
 
-                    _logger.LogInformation("ENTRY CYCLE READY Candidates={CandidateCount}; WebSocketSubscriptions=OwnedPositionsOnly",
+                    _logger.LogInformation("ENTRY CYCLE READY Candidates={CandidateCount}; QuoteSource=WebSocket; CandleSource=WebSocketTicks",
                         quotes.Count);
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

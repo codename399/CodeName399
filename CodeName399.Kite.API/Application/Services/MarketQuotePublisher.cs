@@ -172,6 +172,24 @@ public sealed class MarketQuotePublisher : BackgroundService
         if (tick.Close > 0) quote.Close = tick.Close;
         quote.LastTradedQuantity = tick.LastTradedQuantity;
         if (tick.AveragePrice > 0) quote.AveragePrice = tick.AveragePrice;
+        if (tick.BidDepth.Count > 0 || tick.AskDepth.Count > 0)
+        {
+            quote.Depth = new MarketQuoteDepth
+            {
+                Buy = tick.BidDepth.Select(x => new MarketQuoteDepthLevel
+                {
+                    Price = x.Price,
+                    Quantity = x.Quantity,
+                    Orders = x.OrderCount
+                }).ToList(),
+                Sell = tick.AskDepth.Select(x => new MarketQuoteDepthLevel
+                {
+                    Price = x.Price,
+                    Quantity = x.Quantity,
+                    Orders = x.OrderCount
+                }).ToList()
+            };
+        }
         quote.DayVolume = tick.DayVolume;
         quote.Volume = tick.Volume > 0 ? tick.Volume : tick.DayVolume;
         if (tick.PreviousClose > 0) quote.PreviousClose = tick.PreviousClose;

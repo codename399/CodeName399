@@ -19,6 +19,8 @@ namespace CodeName399.Kite.API.Application.BackgroundServices
         private readonly MarketClock _marketClock;
         private readonly IServiceScopeFactory _scopeFactory;
         private readonly IAngelWebSocketClient _webSocket;
+        private static readonly TimeZoneInfo IndianTimeZone = TimeZoneInfo.FindSystemTimeZoneById(
+            OperatingSystem.IsWindows() ? "India Standard Time" : "Asia/Kolkata");
         private readonly ConcurrentDictionary<string, SemaphoreSlim> _tickLocks = new(StringComparer.OrdinalIgnoreCase);
         // Prevent target-tick and candle-close stop-loss handlers from submitting
         // overlapping exits for the same instrument.
@@ -27,6 +29,8 @@ namespace CodeName399.Kite.API.Application.BackgroundServices
         // One in-progress one-minute candle per owned instrument. Exit decisions
         // are made only after this candle has fully closed.
         private readonly ConcurrentDictionary<string, Candle> _activeCandles =
+            new(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, DateTime> _activeCandleTickTimes =
             new(StringComparer.OrdinalIgnoreCase);
 
         private DateOnly? _lastAutoSquareOffDate;
@@ -112,7 +116,7 @@ namespace CodeName399.Kite.API.Application.BackgroundServices
 
         private void OnTickReceived(object? sender, MarketTick tick)
         {
-            if (tick == null || string.IsNullOrWhiteSpace(tick.SymbolToken) || tick.Ltp <= 0m)
+            if (tick == null || string.IsNullOrWhiteSpace(tick.SymbolToken) || tick.Ltp <= 0m || tick.ExchangeTime == default)
                 return;
 
             _ = ProcessTickAsync(tick);
@@ -130,11 +134,10 @@ namespace CodeName399.Kite.API.Application.BackgroundServices
                 if (!_marketHours.IsOpen())
                     return;
 
-                // Use the local exchange receive time for minute bucketing. This
-                // avoids mixing UTC/local timestamps from different feed payloads.
-                var now = _marketClock.Now;
-                var minuteStart = new DateTime(now.Year, now.Month, now.Day,
-                    now.Hour, now.Minute, 0, DateTimeKind.Unspecified);
+                var exchangeTimeUtc = DateTime.SpecifyKind(tick.ExchangeTime, DateTimeKind.Utc);
+                var tickTime = TimeZoneInfo.ConvertTimeFromUtc(exchangeTimeUtc, IndianTimeZone);
+                var minuteStart = new DateTime(tickTime.Year, tickTime.Month, tickTime.Day,
+                    tickTime.Hour, tickTime.Minute, 0, DateTimeKind.Unspecified);
 
                 if (_activeCandles.TryGetValue(token, out var current))
                 {
@@ -142,12 +145,19 @@ namespace CodeName399.Kite.API.Application.BackgroundServices
                     {
                         if (_activeCandles.TryRemove(token, out var closed))
                             completedCandle = closed;
-
+                        _activeCandleTickTimes.TryRemove(token, out _);
                         _activeCandles[token] = CreateCandle(minuteStart, tick.Ltp);
+                        _activeCandleTickTimes[token] = tickTime;
                     }
                     else if (current.Timestamp == minuteStart)
                     {
-                        UpdateCandle(current, tick.Ltp);
+                        current.High = Math.Max(current.High, tick.Ltp);
+                        current.Low = Math.Min(current.Low, tick.Ltp);
+                        if (!_activeCandleTickTimes.TryGetValue(token, out var latestTickTime) || tickTime >= latestTickTime)
+                        {
+                            current.Close = tick.Ltp;
+                            _activeCandleTickTimes[token] = tickTime;
+                        }
                     }
                     else
                     {
@@ -161,6 +171,7 @@ namespace CodeName399.Kite.API.Application.BackgroundServices
                 else
                 {
                     _activeCandles[token] = CreateCandle(minuteStart, tick.Ltp);
+                    _activeCandleTickTimes[token] = tickTime;
                 }
             }
             catch (Exception ex)
@@ -177,10 +188,11 @@ namespace CodeName399.Kite.API.Application.BackgroundServices
             if (completedCandle != null)
                 await EvaluateClosedCandleAsync(token, completedCandle);
 
-            await EvaluateLiveTickAsync(token, tick);
+            await EvaluateLiveTickAsync(token, tick, TimeZoneInfo.ConvertTimeFromUtc(
+                DateTime.SpecifyKind(tick.ExchangeTime, DateTimeKind.Utc), IndianTimeZone));
         }
 
-        private async Task EvaluateLiveTickAsync(string token, MarketTick tick)
+        private async Task EvaluateLiveTickAsync(string token, MarketTick tick, DateTime tickTime)
         {
             try
             {
@@ -195,7 +207,7 @@ namespace CodeName399.Kite.API.Application.BackgroundServices
 
                 try
                 {
-                    await _commonService.ProcessSellTickAsync(trade, tick.Ltp, _marketClock.Now);
+                    await _commonService.ProcessSellTickAsync(trade, tick.Ltp, tickTime);
                 }
                 finally
                 {
@@ -225,6 +237,7 @@ namespace CodeName399.Kite.API.Application.BackgroundServices
                         && candle.Timestamp.AddMinutes(1) <= now
                         && _activeCandles.TryRemove(token, out var removed))
                     {
+                        _activeCandleTickTimes.TryRemove(token, out _);
                         completed = removed;
                     }
                 }

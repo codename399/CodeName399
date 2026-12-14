@@ -37,9 +37,7 @@
 
         private readonly MarketQuotePublisher _quotePublisher;
 
-        private readonly CandleFileStoreService _candleStore;
-
-        private readonly HistoricalDataService _historicalData;
+        private readonly MarketCandleBuilder _candleBuilder;
 
         protected readonly IBrokerageCalculatorService _brokerage;
 
@@ -82,8 +80,7 @@
         TradeCloseHistoryStore tradeCloseStore,
         IAngelWebSocketClient webSocket,
         MarketQuotePublisher quotePublisher,
-        CandleFileStoreService candleStore,
-        HistoricalDataService historicalData
+        MarketCandleBuilder candleBuilder
         )
         {
             _logger = logger;
@@ -98,8 +95,7 @@
             _tradeCloseStore = tradeCloseStore;
             _webSocket = webSocket;
             _quotePublisher = quotePublisher;
-            _candleStore = candleStore;
-            _historicalData = historicalData;
+            _candleBuilder = candleBuilder;
         }
 
         public DateTime GetIndianTime()
@@ -310,10 +306,11 @@
             return true;
         }
 
-        public async Task<(List<MarketQuoteData> Quotes, Dictionary<string, List<Candle>> Candles)> GetTopQuotes(
+        public Task<(List<MarketQuoteData> Quotes, Dictionary<string, List<Candle>> Candles)> GetTopQuotes(
             List<MarketQuoteData> quotes,
             Dictionary<string, TradeOrder> ownedStocks,
-            int count)
+            int count,
+            DateTime candleCloseTime)
         {
             var topQuotes = quotes
                 .Where(x => !ownedStocks.ContainsKey(x.TradingSymbol) && !ownedStocks.Values.Any(t => string.Equals(t.SymbolToken, x.SymbolToken, StringComparison.OrdinalIgnoreCase)))
@@ -324,78 +321,34 @@
                 .Take(count)
                 .ToList();
 
-            const string interval = "ONE_MINUTE";
             var candlesByToken = new Dictionary<string, List<Candle>>(StringComparer.OrdinalIgnoreCase);
             foreach (var quote in topQuotes)
             {
-                candlesByToken[quote.SymbolToken] = await UpdateQuoteIndicators(quote, interval);
+                var candles = _candleBuilder.GetCompletedCandles(quote.SymbolToken, candleCloseTime);
+                candlesByToken[quote.SymbolToken] = candles;
+                UpdateQuoteIndicators(quote, candles);
             }
 
-            return (topQuotes, candlesByToken);
+            return Task.FromResult((topQuotes, candlesByToken));
         }
 
-        private async Task<List<Candle>> UpdateQuoteIndicators(MarketQuoteData quote, string interval)
+        private void UpdateQuoteIndicators(MarketQuoteData quote, List<Candle> completedCandles)
         {
-            List<Candle> candles;
-            try
-            {
-                candles = await _historicalData.GetOrRefreshAsync(
-                    quote.SymbolToken,
-                    quote.TradingSymbol,
-                    interval,
-                    quote.Exchange);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "HISTORICAL CANDLE DOWNLOAD FAILED Symbol={Symbol} Token={Token} Interval={Interval}",
-                    quote.TradingSymbol, quote.SymbolToken, interval);
-                candles = await _candleStore.GetAsync(quote.SymbolToken, quote.TradingSymbol, interval);
-            }
-
-            var orderedCandles = candles
-                .Where(c => c != null && c.Close > 0 && c.High > 0 && c.Low > 0 && c.High >= c.Low)
-                .GroupBy(c => c.Timestamp)
-                .Select(g => g.Last())
-                .OrderBy(c => c.Timestamp)
-                .TakeLast(500)
-                .ToList();
-
-            // EMA9 for the previous candle requires at least 9 candles before the latest one.
-            // 10 candles provide current and previous-candle EMA5/EMA9 values.
-            if (orderedCandles.Count < 10)
+            if (completedCandles.Count < 10)
             {
                 _logger.LogDebug(
-                    "Skipping indicator update for {Symbol} (token {Token}): {Count} {Interval} candles; 10 including the live candle required.",
-                    quote.TradingSymbol,
-                    quote.SymbolToken,
-                    orderedCandles.Count,
-                    interval);
-                return orderedCandles;
+                    "Skipping indicator update for {Symbol} (token {Token}): {Count} completed WebSocket candles; 10 required.",
+                    quote.TradingSymbol, quote.SymbolToken, completedCandles.Count);
+                return;
             }
 
-            var completedCandles = orderedCandles.Take(orderedCandles.Count - 1).ToList();
             var previousCandles = completedCandles.Take(completedCandles.Count - 1).ToList();
-
             quote.Ema5 = Math.Round(EmaCalculator.Calculate(completedCandles.Select(c => c.Close).ToList(), 5), 6, MidpointRounding.AwayFromZero);
             quote.PreviousCandleEma5 = Math.Round(EmaCalculator.Calculate(previousCandles.Select(c => c.Close).ToList(), 5), 6, MidpointRounding.AwayFromZero);
             quote.Ema9 = Math.Round(EmaCalculator.Calculate(completedCandles.Select(c => c.Close).ToList(), 9), 6, MidpointRounding.AwayFromZero);
             quote.Ema21 = 0m;
             quote.PreviousCandleEma9 = Math.Round(EmaCalculator.Calculate(previousCandles.Select(c => c.Close).ToList(), 9), 6, MidpointRounding.AwayFromZero);
             quote.PreviousCandleEma21 = 0m;
-
-            _logger.LogDebug(
-                "Updated quote indicators for {Symbol} ({Token}) using {Count} {Interval} candles: EMA5={Ema5}, EMA9={Ema9}, PreviousEMA5={PreviousEma5}, PreviousEMA9={PreviousEma9}, Choppiness={Choppiness}",
-                quote.TradingSymbol,
-                quote.SymbolToken,
-                orderedCandles.Count,
-                interval,
-                quote.Ema5,
-                quote.Ema9,
-                quote.PreviousCandleEma5,
-                quote.PreviousCandleEma9,
-                quote.ChoppinessIndex);
-
-            return orderedCandles;
         }
 
         public void ConfigureEntryWatchlist(IEnumerable<MarketQuoteData> quotes, Dictionary<string, List<Candle>> candles)
@@ -426,7 +379,7 @@
                     _entryWatchlist.TryRemove(token, out _);
         }
 
-        public async Task PlaceBuyOrders(HashSet<MarketQuoteData> quotes, Dictionary<string, List<Candle>> candles, string jwtToken)
+        public async Task PlaceBuyOrders(HashSet<MarketQuoteData> quotes, Dictionary<string, List<Candle>> candles)
         {
             foreach (var batch in quotes.Chunk(_settings.Current.BuyBatchSize))
             {
@@ -444,8 +397,7 @@
                         }
                         var quoteCandles = candles.TryGetValue(quote.SymbolToken, out var loadedCandles)
                             ? loadedCandles
-                            : await _historicalData.GetOrRefreshAsync(
-                                quote.SymbolToken, quote.TradingSymbol, "ONE_MINUTE", quote.Exchange);
+                            : new List<Candle>();
 
                         // Evaluate the completed-candle EMA5/EMA9 crossover and pullback on every candle close.
                         var entrySatisfied = EntryStrategyService.TryGetEntryReason(
@@ -719,20 +671,27 @@
 
         private decimal GetLowestPriceChange(MarketQuoteData quote, List<Candle> candles)
         {
-            if (quote == null || quote.Ltp <= 0m)
+            const int lookbackCandles = 10;
+            if (quote == null || quote.Ltp <= 0m || candles == null)
                 return 0m;
 
-            // Fixed expected move: 0.1% of the current LTP.
-            var lowestPriceChange = Math.Round(
-                quote.Ltp * 0.001m,
-                6,
-                MidpointRounding.AwayFromZero);
+            var recentCandles = candles
+                .Where(c => c != null && c.High > 0m && c.Low > 0m && c.High >= c.Low)
+                .OrderBy(c => c.Timestamp)
+                .TakeLast(lookbackCandles)
+                .ToList();
+            if (recentCandles.Count < lookbackCandles)
+            {
+                _logger.LogWarning(
+                    "LOWEST PRICE CHANGE UNAVAILABLE Symbol={Symbol} Token={Token} RequiredCandles={RequiredCandles} AvailableCandles={AvailableCandles}",
+                    quote.TradingSymbol, quote.SymbolToken, lookbackCandles, recentCandles.Count);
+                return 0m;
+            }
 
+            var lowestPriceChange = recentCandles.Min(c => c.High - c.Low);
             _logger.LogInformation(
-                "LOWEST PRICE CHANGE Symbol={Symbol} LTP={Ltp:F4} Percentage=0.1 LowestPriceChange={LowestPriceChange:F6}",
-                quote.TradingSymbol,
-                quote.Ltp,
-                lowestPriceChange);
+                "LOWEST PRICE CHANGE Symbol={Symbol} Token={Token} LookbackCandles={LookbackCandles} LowestPriceChange={LowestPriceChange:F6}",
+                quote.TradingSymbol, quote.SymbolToken, lookbackCandles, lowestPriceChange);
 
             return lowestPriceChange;
         }
