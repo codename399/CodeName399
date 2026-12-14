@@ -399,7 +399,7 @@
                             ? loadedCandles
                             : new List<Candle>();
 
-                        // Evaluate the completed-candle EMA5/EMA9 crossover and pullback on every candle close.
+                        // Evaluate the strict completed-candle 1/5/15-minute EMA entry strategy once per candle close.
                         var entrySatisfied = EntryStrategyService.TryGetEntryReason(
                             quote, quoteCandles, out var entryPrice, out var entryReason);
                         _logger.LogInformation(

@@ -85,14 +85,22 @@ public sealed class MarketCandleBuilder : BackgroundService
             {
                 instrumentCandles.LatestMinute = minute;
                 instrumentCandles.LatestTickTimeUtc = exchangeTimeUtc;
+                if (tick.DayVolume < instrumentCandles.PreviousDayVolume)
+                    instrumentCandles.MinuteVolumeBaseline = 0;
+                else
+                    instrumentCandles.MinuteVolumeBaseline = tick.DayVolume;
+
                 instrumentCandles.ByMinute.Add(minute, new Candle
                 {
                     Timestamp = minute,
                     Open = tick.Ltp,
                     High = tick.Ltp,
                     Low = tick.Ltp,
-                    Close = tick.Ltp
+                    Close = tick.Ltp,
+                    Volume = 0m
                 });
+
+                instrumentCandles.PreviousDayVolume = tick.DayVolume;
 
                 while (instrumentCandles.ByMinute.Count > MaximumCandlesPerInstrument)
                     instrumentCandles.ByMinute.Remove(instrumentCandles.ByMinute.Keys.First());
@@ -102,6 +110,14 @@ public sealed class MarketCandleBuilder : BackgroundService
             var candle = instrumentCandles.ByMinute[minute];
             candle.High = Math.Max(candle.High, tick.Ltp);
             candle.Low = Math.Min(candle.Low, tick.Ltp);
+            if (tick.DayVolume >= instrumentCandles.PreviousDayVolume)
+            {
+                var baseline = instrumentCandles.MinuteVolumeBaseline;
+                candle.Volume = tick.DayVolume >= baseline
+                    ? tick.DayVolume - baseline
+                    : 0m;
+                instrumentCandles.PreviousDayVolume = tick.DayVolume;
+            }
             if (exchangeTimeUtc >= instrumentCandles.LatestTickTimeUtc)
             {
                 candle.Close = tick.Ltp;
@@ -126,5 +142,7 @@ public sealed class MarketCandleBuilder : BackgroundService
         public SortedDictionary<DateTime, Candle> ByMinute { get; } = new();
         public DateTime LatestMinute { get; set; }
         public DateTime LatestTickTimeUtc { get; set; }
+        public long MinuteVolumeBaseline { get; set; }
+        public long PreviousDayVolume { get; set; }
     }
 }
