@@ -426,7 +426,7 @@
                             tradeOrder.EntryReason = entryReason;
                             tradeOrder.EntryPrice = entryPrice;
                             tradeOrder.StopLoss = Math.Round(entryPrice - (quote.LowestPriceChange * 2m), 2, MidpointRounding.AwayFromZero);
-                            tradeOrder.TargetPrice = Math.Round(entryPrice + quote.LowestPriceChange, 2, MidpointRounding.AwayFromZero);
+                            tradeOrder.TargetPrice = Math.Round(entryPrice + (quote.LowestPriceChange * 2m), 2, MidpointRounding.AwayFromZero);
                             tradeOrder.TrailingStopLoss = 0m;
 
                             _logger.LogInformation(
@@ -736,28 +736,10 @@
                 return true;
             }
 
-            if (_settings.Current.EnableTrailingStopLoss && trade.LowestPriceChange > 0m)
-            {
-                var activationPrice = trade.EntryPrice + trade.LowestPriceChange;
-                if (currentCandle.Close >= activationPrice)
-                {
-                    var candidateTrailingStop = Math.Round(currentCandle.Close - trade.LowestPriceChange, 2, MidpointRounding.AwayFromZero);
-                    trade.TrailingStopLoss = trade.TrailingStopLoss > 0m
-                        ? Math.Max(trade.TrailingStopLoss, candidateTrailingStop)
-                        : candidateTrailingStop;
-
-                    if (currentCandle.Close <= trade.TrailingStopLoss)
-                    {
-                        outcome = "TRAILING_STOP_LOSS";
-                        return true;
-                    }
-                }
-            }
-
             return false;
         }
 
-        /// <summary>Evaluates stop-loss, trailing-stop, and target levels on each live WebSocket tick.</summary>
+        /// <summary>Evaluates enabled stop-loss and fixed-target levels on each live WebSocket tick.</summary>
         public async Task ProcessSellTickAsync(TradeOrder trade, decimal ltp, DateTime tickTime)
         {
             if (trade == null || trade.Quantity <= 0 || trade.EntryPrice <= 0m || ltp <= 0m)
@@ -775,43 +757,16 @@
             if (trade.StopLoss <= 0m)
                 trade.StopLoss = CalculateInitialStopLoss(trade.EntryPrice, trade.LowestPriceChange, 1.0m);
 
-            var stopOutcome = trade.StopLoss > 0m && ltp <= trade.StopLoss
+            var stopOutcome = _settings.Current.EnableStopLossExecution
+                && trade.StopLoss > 0m && ltp <= trade.StopLoss
                 ? "STOP_LOSS"
                 : string.Empty;
 
-            if (string.IsNullOrEmpty(stopOutcome) && _settings.Current.EnableTrailingStopLoss
-                && trade.LowestPriceChange > 0m)
-            {
-                if (trade.TrailingStopLoss > 0m && ltp <= trade.TrailingStopLoss)
-                {
-                    stopOutcome = "TRAILING_STOP_LOSS";
-                }
-                else if (ltp >= trade.EntryPrice + trade.LowestPriceChange)
-                {
-                    var candidate = Math.Round(ltp - trade.LowestPriceChange, 2, MidpointRounding.AwayFromZero);
-                    if (candidate > trade.TrailingStopLoss)
-                    {
-                        trade.TrailingStopLoss = candidate;
-                        await _tradeOrderFileRepository.SaveAsync(trade);
-                    }
-                }
-            }
-
             if (!string.IsNullOrEmpty(stopOutcome))
             {
-                if (!_settings.Current.EnableStopLossExecution)
-                {
-                    EmailHelper.SendEmail(
-                        EmailHelper.BuildStopLossAlertEmail(trade, tickCandle, stopLossExecutionEnabled: false),
-                        _settings.Current,
-                        $"STOP-LOSS ALERT - AUTO-SELL DISABLED - {trade.Symbol} - EntryPrice: {trade.EntryPrice:F2} - StopLoss: {trade.StopLoss:F2}",
-                        true);
-                    return;
-                }
-
                 _logger.LogInformation(
-                    "LIVE EXIT STOP TRIGGERED Symbol={Symbol} TickTime={TickTime:yyyy-MM-dd HH:mm:ss.fff} LTP={Ltp:F4} Outcome={Outcome} StopLoss={StopLoss:F4} TrailingStopLoss={TrailingStopLoss:F4}",
-                    trade.Symbol, tickTime, ltp, stopOutcome, trade.StopLoss, trade.TrailingStopLoss);
+                    "LIVE EXIT STOP TRIGGERED Symbol={Symbol} TickTime={TickTime:yyyy-MM-dd HH:mm:ss.fff} LTP={Ltp:F4} Outcome={Outcome} StopLoss={StopLoss:F4}",
+                    trade.Symbol, tickTime, ltp, stopOutcome, trade.StopLoss);
                 await PlaceSellOrder(
                     new Dictionary<string, TradeOrder> { [trade.Symbol] = trade },
                     new Dictionary<string, List<Candle>> { [trade.SymbolToken] = new() { tickCandle } },
@@ -820,7 +775,7 @@
                 return;
             }
 
-            if (_settings.Current.EnableTrailingStopLoss || trade.TargetPrice <= 0m || ltp < trade.TargetPrice)
+            if (trade.TargetPrice <= 0m || ltp < trade.TargetPrice)
                 return;
 
             _logger.LogInformation(

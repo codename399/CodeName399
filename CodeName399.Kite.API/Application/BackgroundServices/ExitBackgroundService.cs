@@ -184,7 +184,7 @@ namespace CodeName399.Kite.API.Application.BackgroundServices
             }
 
             // Process the candle that just closed, then evaluate every live tick
-            // against the owned position's stop, trailing stop, and target.
+            // against the owned position's stop and fixed target.
             if (completedCandle != null)
                 await EvaluateClosedCandleAsync(token, completedCandle);
 
