@@ -15,9 +15,8 @@ public sealed class RawMarketDataArchiveService : IHostedService, IDisposable
 
     private readonly ILogger<RawMarketDataArchiveService> _logger;
     private readonly MarketClock _marketClock;
-    private readonly Channel<RawMarketTickRecord> _channel = Channel.CreateBounded<RawMarketTickRecord>(new BoundedChannelOptions(100_000)
+    private readonly Channel<RawMarketTickRecord> _channel = Channel.CreateUnbounded<RawMarketTickRecord>(new UnboundedChannelOptions
     {
-        FullMode = BoundedChannelFullMode.Wait,
         SingleReader = true,
         SingleWriter = false
     });
@@ -55,9 +54,7 @@ public sealed class RawMarketDataArchiveService : IHostedService, IDisposable
         var record = RawMarketTickRecord.From(tick);
         if (!_channel.Writer.TryWrite(record))
         {
-            var dropped = Interlocked.Increment(ref _dropped);
-            if (dropped == 1 || dropped % 10_000 == 0)
-                _logger.LogWarning("Raw market-data archive queue is full. DroppedRecords={DroppedRecords}", dropped);
+            _logger.LogError("Raw market-data archive queue unexpectedly rejected a record. SymbolToken={SymbolToken}", tick.SymbolToken);
         }
     }
 

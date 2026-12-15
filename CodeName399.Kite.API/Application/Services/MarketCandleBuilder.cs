@@ -84,6 +84,7 @@ public sealed class MarketCandleBuilder : BackgroundService
             if (minute > instrumentCandles.LatestMinute)
             {
                 instrumentCandles.LatestMinute = minute;
+                instrumentCandles.EarliestTickTimeUtc = exchangeTimeUtc;
                 instrumentCandles.LatestTickTimeUtc = exchangeTimeUtc;
                 if (tick.DayVolume < instrumentCandles.PreviousDayVolume)
                     instrumentCandles.MinuteVolumeBaseline = 0;
@@ -110,6 +111,11 @@ public sealed class MarketCandleBuilder : BackgroundService
             var candle = instrumentCandles.ByMinute[minute];
             candle.High = Math.Max(candle.High, tick.Ltp);
             candle.Low = Math.Min(candle.Low, tick.Ltp);
+            if (exchangeTimeUtc < instrumentCandles.EarliestTickTimeUtc)
+            {
+                instrumentCandles.EarliestTickTimeUtc = exchangeTimeUtc;
+                candle.Open = tick.Ltp;
+            }
             if (tick.DayVolume >= instrumentCandles.PreviousDayVolume)
             {
                 var baseline = instrumentCandles.MinuteVolumeBaseline;
@@ -141,6 +147,7 @@ public sealed class MarketCandleBuilder : BackgroundService
         public object Gate { get; } = new();
         public SortedDictionary<DateTime, Candle> ByMinute { get; } = new();
         public DateTime LatestMinute { get; set; }
+        public DateTime EarliestTickTimeUtc { get; set; }
         public DateTime LatestTickTimeUtc { get; set; }
         public long MinuteVolumeBaseline { get; set; }
         public long PreviousDayVolume { get; set; }

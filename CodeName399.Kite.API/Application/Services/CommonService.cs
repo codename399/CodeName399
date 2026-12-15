@@ -346,9 +346,9 @@
             quote.Ema5 = Math.Round(EmaCalculator.Calculate(completedCandles.Select(c => c.Close).ToList(), 5), 6, MidpointRounding.AwayFromZero);
             quote.PreviousCandleEma5 = Math.Round(EmaCalculator.Calculate(previousCandles.Select(c => c.Close).ToList(), 5), 6, MidpointRounding.AwayFromZero);
             quote.Ema9 = Math.Round(EmaCalculator.Calculate(completedCandles.Select(c => c.Close).ToList(), 9), 6, MidpointRounding.AwayFromZero);
-            quote.Ema21 = 0m;
+            quote.Ema21 = Math.Round(EmaCalculator.Calculate(completedCandles.Select(c => c.Close).ToList(), 21), 6, MidpointRounding.AwayFromZero);
             quote.PreviousCandleEma9 = Math.Round(EmaCalculator.Calculate(previousCandles.Select(c => c.Close).ToList(), 9), 6, MidpointRounding.AwayFromZero);
-            quote.PreviousCandleEma21 = 0m;
+            quote.PreviousCandleEma21 = Math.Round(EmaCalculator.Calculate(previousCandles.Select(c => c.Close).ToList(), 21), 6, MidpointRounding.AwayFromZero);
         }
 
         public void ConfigureEntryWatchlist(IEnumerable<MarketQuoteData> quotes, Dictionary<string, List<Candle>> candles)
@@ -399,7 +399,7 @@
                             ? loadedCandles
                             : new List<Candle>();
 
-                        // Evaluate the strict completed-candle 1/5/15-minute EMA entry strategy once per candle close.
+                        // Evaluate the completed-candle EMA crossover entry strategy once per candle close.
                         var entrySatisfied = EntryStrategyService.TryGetEntryReason(
                             quote, quoteCandles, out var entryPrice, out var entryReason);
                         _logger.LogInformation(

@@ -14,6 +14,7 @@ public sealed class MarketQuotePublisher : BackgroundService
     private readonly IAngelWebSocketClient _webSocket;
     private readonly IHubContext<MarketHub> _hub;
     private readonly ILogger<MarketQuotePublisher> _logger;
+    private readonly SemaphoreSlim _publishGate = new(1, 1);
     private readonly ConcurrentDictionary<string, MarketQuoteData> _quotes =
         new(StringComparer.OrdinalIgnoreCase);
 
@@ -109,6 +110,7 @@ public sealed class MarketQuotePublisher : BackgroundService
 
     private async Task HandleTickAsync(MarketTick tick)
     {
+        await _publishGate.WaitAsync();
         try
         {
             if (string.IsNullOrWhiteSpace(tick.SymbolToken))
@@ -124,6 +126,10 @@ public sealed class MarketQuotePublisher : BackgroundService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to publish live market tick. Token={Token}", tick.SymbolToken);
+        }
+        finally
+        {
+            _publishGate.Release();
         }
     }
 

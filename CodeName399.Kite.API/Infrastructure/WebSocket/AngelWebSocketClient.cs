@@ -282,23 +282,41 @@ public class AngelWebSocketClient : IAngelWebSocketClient
 
         while (!token.IsCancellationRequested)
         {
+            var frame = new MemoryStream();
             try
             {
-                var result = await _connection.ReceiveAsync(buffer, token);
+                WebSocketMessageType messageType = WebSocketMessageType.Binary;
+                var endOfMessage = false;
+                do
+                {
+                    var result = await _connection.ReceiveAsync(buffer, token);
 
-                switch (result.MessageType)
+                    if (result.MessageType == WebSocketMessageType.Close)
+                    {
+                        await ReconnectAsync();
+                        return;
+                    }
+
+                    if (result.MessageType == WebSocketMessageType.Text)
+                        messageType = WebSocketMessageType.Text;
+                    else if (result.MessageType == WebSocketMessageType.Binary)
+                        messageType = WebSocketMessageType.Binary;
+                    if (result.Count > 0)
+                        frame.Write(buffer, 0, result.Count);
+                    endOfMessage = result.EndOfMessage;
+                }
+                while (!endOfMessage);
+
+                var completeFrame = frame.ToArray();
+                switch (messageType)
                 {
                     case WebSocketMessageType.Text:
-                        await HandleTextMessage(buffer.AsMemory(0, result.Count));
+                        await HandleTextMessage(completeFrame);
                         break;
 
                     case WebSocketMessageType.Binary:
-                        await HandleBinaryMessage(buffer.AsMemory(0, result.Count));
+                        await HandleBinaryMessage(completeFrame);
                         break;
-
-                    case WebSocketMessageType.Close:
-                        await ReconnectAsync();
-                        return;
                 }
             }
             catch (OperationCanceledException)
@@ -318,6 +336,10 @@ public class AngelWebSocketClient : IAngelWebSocketClient
 
                 await ReconnectAsync();
                 return;
+            }
+            finally
+            {
+                frame.Dispose();
             }
         }
     }
