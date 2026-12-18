@@ -6,7 +6,7 @@ using System.Collections.Concurrent;
 
 namespace CodeName399.Kite.API.Application.Services;
 
-/// <summary>Completed-candle bullish EMA9/EMA21 crossover with an intraday VWAP proximity gate.</summary>
+/// <summary>Evaluates the EMA/VWAP entry route and the independent multi-timeframe RSI key-zone route.</summary>
 public static class EntryStrategyService
 {
     private const int MinimumCompletedCandles = 22;
@@ -98,8 +98,7 @@ public static class EntryStrategyService
             return false;
         }
 
-        var duplicateKey = $"{quote?.SymbolToken}|{latest.Timestamp:O}";
-        if (!LastEnteredCandle.TryAdd(duplicateKey, latest.Timestamp))
+        if (!TryMarkEntryForCandle(quote?.SymbolToken, latest.Timestamp))
         {
             reason = $"DuplicateEntryForCandle Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, EMA9={ema9Latest:F6}, EMA21={ema21Latest:F6}, VWAP={sessionVwap:F6}, SignedVwapDistance={signedVwapDistance:F6}, AbsoluteVwapDistance={absoluteVwapDistance:F6}, ConfiguredThreshold={configuredThreshold:F6}, Mode={mode}";
             return false;
@@ -107,6 +106,127 @@ public static class EntryStrategyService
 
         reason = $"EMA9CrossedAboveEMA21AtCloseNearVWAP Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, EMA9={ema9Latest:F6}, EMA21={ema21Latest:F6}, VWAP={sessionVwap:F6}, SignedVwapDistance={signedVwapDistance:F6}, AbsoluteVwapDistance={absoluteVwapDistance:F6}, ConfiguredThreshold={configuredThreshold:F6}, Mode={mode}";
         return true;
+    }
+
+    public static bool TryGetRsiKeyZoneEntryReason(
+        MarketQuoteData quote,
+        IReadOnlyList<Candle> executionCandles,
+        IReadOnlyList<Candle> fifteenMinuteCandles,
+        IReadOnlyList<Candle> hourlyCandles,
+        IReadOnlyList<Candle> dailyCandles,
+        out decimal entryPrice,
+        out string reason)
+    {
+        const int rsiPeriod = 14;
+        var execution = NormalizeCandles(executionCandles);
+        entryPrice = execution.Count > 0 ? execution[^1].Close : quote?.Ltp ?? 0m;
+        if (execution.Count < rsiPeriod + 2)
+        {
+            reason = $"RsiKeyZoneInsufficientExecutionCandles Required={rsiPeriod + 2}, Loaded={execution.Count}";
+            return false;
+        }
+
+        var latest = execution[^1];
+        var signalCloseTime = latest.Timestamp.AddMinutes(1);
+        var daily = NormalizeCandles(dailyCandles)
+            .Where(c => c.Timestamp.Date < latest.Timestamp.Date)
+            .ToList();
+        var hourly = NormalizeCandles(hourlyCandles)
+            .Where(c => c.Timestamp.AddHours(1) <= signalCloseTime)
+            .ToList();
+        var fifteenMinute = NormalizeCandles(fifteenMinuteCandles)
+            .Where(c => c.Timestamp.AddMinutes(15) <= signalCloseTime)
+            .ToList();
+
+        if (!TryGetLatestRsi(daily, rsiPeriod, out var dailyRsi, out _)
+            || !TryGetLatestRsi(hourly, rsiPeriod, out var hourlyRsi, out _)
+            || !TryGetLatestRsi(fifteenMinute, rsiPeriod, out var fifteenMinuteRsi, out _)
+            || !TryGetLatestRsi(execution, rsiPeriod, out var executionRsi, out var previousExecutionRsi))
+        {
+            reason = $"RsiKeyZoneInsufficientHistory Daily={daily.Count}, Hourly={hourly.Count}, FifteenMinute={fifteenMinute.Count}, Execution={execution.Count}, Required={rsiPeriod + 2}";
+            return false;
+        }
+
+        var higherTimeframesBullish = IsBullishRsiZone(dailyRsi) && IsBullishRsiZone(hourlyRsi);
+        var fifteenMinutePullback = fifteenMinuteRsi >= 40m && fifteenMinuteRsi <= 45m;
+        var executionConfirmed = latest.Close > latest.Open && executionRsi > previousExecutionRsi;
+        if (!higherTimeframesBullish || !fifteenMinutePullback || !executionConfirmed)
+        {
+            reason = $"RsiKeyZoneNotSatisfied Timestamp={latest.Timestamp:O}, DailyRSI={dailyRsi:F2}, HourlyRSI={hourlyRsi:F2}, FifteenMinuteRSI={fifteenMinuteRsi:F2}, ExecutionRSIPrevious={previousExecutionRsi:F2}, ExecutionRSI={executionRsi:F2}, GreenCandle={latest.Close > latest.Open}";
+            return false;
+        }
+
+        if (!TryMarkEntryForCandle(quote?.SymbolToken, latest.Timestamp))
+        {
+            reason = $"DuplicateEntryForCandle RsiKeyZone Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}";
+            return false;
+        }
+
+        reason = $"RsiKeyZoneLongEntry Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, DailyRSI={dailyRsi:F2}, HourlyRSI={hourlyRsi:F2}, FifteenMinuteRSI={fifteenMinuteRsi:F2}, ExecutionRSIPrevious={previousExecutionRsi:F2}, ExecutionRSI={executionRsi:F2}, RsiPeriod={rsiPeriod}, RsiSource=Close";
+        return true;
+    }
+
+    private static bool IsBullishRsiZone(decimal rsi) => rsi > 50m && rsi <= 80m;
+
+    private static bool TryMarkEntryForCandle(string? symbolToken, DateTime timestamp) =>
+        LastEnteredCandle.TryAdd($"{symbolToken}|{timestamp:O}", timestamp);
+
+    private static List<Candle> NormalizeCandles(IEnumerable<Candle>? candles) => (candles ?? [])
+        .Where(c => c != null && c.Open > 0m && c.High > 0m && c.Low > 0m && c.Close > 0m && c.High >= c.Low)
+        .GroupBy(c => c.Timestamp)
+        .Select(g => g.Last())
+        .OrderBy(c => c.Timestamp)
+        .ToList();
+
+    private static bool TryGetLatestRsi(
+        IReadOnlyList<Candle> candles,
+        int period,
+        out decimal latestRsi,
+        out decimal previousRsi)
+    {
+        latestRsi = 0m;
+        previousRsi = 0m;
+        if (candles.Count < period + 2)
+            return false;
+
+        var averageGain = 0m;
+        var averageLoss = 0m;
+        for (var index = 1; index <= period; index++)
+        {
+            var change = candles[index].Close - candles[index - 1].Close;
+            if (change > 0m) averageGain += change;
+            else averageLoss -= change;
+        }
+
+        averageGain /= period;
+        averageLoss /= period;
+        var rsi = CalculateRsi(averageGain, averageLoss);
+        previousRsi = rsi;
+
+        for (var index = period + 1; index < candles.Count; index++)
+        {
+            var change = candles[index].Close - candles[index - 1].Close;
+            var gain = Math.Max(change, 0m);
+            var loss = Math.Max(-change, 0m);
+            averageGain = ((averageGain * (period - 1)) + gain) / period;
+            averageLoss = ((averageLoss * (period - 1)) + loss) / period;
+            previousRsi = rsi;
+            rsi = CalculateRsi(averageGain, averageLoss);
+        }
+
+        latestRsi = rsi;
+        return true;
+    }
+
+    private static decimal CalculateRsi(decimal averageGain, decimal averageLoss)
+    {
+        if (averageLoss == 0m)
+            return averageGain == 0m ? 50m : 100m;
+        if (averageGain == 0m)
+            return 0m;
+
+        var relativeStrength = averageGain / averageLoss;
+        return 100m - (100m / (1m + relativeStrength));
     }
 
     public static decimal CalculateSessionVwap(IReadOnlyList<Candle> candles, TimeSpan marketOpenTime)

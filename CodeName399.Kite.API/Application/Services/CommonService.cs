@@ -39,6 +39,8 @@
 
         private readonly MarketCandleBuilder _candleBuilder;
 
+        private readonly HistoricalDataService _historicalData;
+
         protected readonly IBrokerageCalculatorService _brokerage;
 
         private static readonly TimeZoneInfo IndianTimeZone =
@@ -80,7 +82,8 @@
         TradeCloseHistoryStore tradeCloseStore,
         IAngelWebSocketClient webSocket,
         MarketQuotePublisher quotePublisher,
-        MarketCandleBuilder candleBuilder
+        MarketCandleBuilder candleBuilder,
+        HistoricalDataService historicalData
         )
         {
             _logger = logger;
@@ -96,6 +99,7 @@
             _webSocket = webSocket;
             _quotePublisher = quotePublisher;
             _candleBuilder = candleBuilder;
+            _historicalData = historicalData;
         }
 
         public DateTime GetIndianTime()
@@ -400,9 +404,43 @@
                             ? loadedCandles
                             : new List<Candle>();
 
-                        // Evaluate the completed-candle EMA crossover entry strategy once per candle close.
+                        // The RSI key-zone setup is an independent alternative to EMA/VWAP.
                         var entrySatisfied = EntryStrategyService.TryGetEntryReason(
                             quote, quoteCandles, _settings.Current, out var entryPrice, out var entryReason);
+                        if (!entrySatisfied)
+                        {
+                            var emaVwapReason = entryReason;
+                            try
+                            {
+                                var dailyCandles = await _historicalData.GetOrRefreshAsync(
+                                    quote.SymbolToken, quote.TradingSymbol, "ONE_DAY", quote.Exchange);
+                                var hourlyCandles = await _historicalData.GetOrRefreshAsync(
+                                    quote.SymbolToken, quote.TradingSymbol, "ONE_HOUR", quote.Exchange);
+                                var fifteenMinuteCandles = await _historicalData.GetOrRefreshAsync(
+                                    quote.SymbolToken, quote.TradingSymbol, "FIFTEEN_MINUTE", quote.Exchange);
+
+                                entrySatisfied = EntryStrategyService.TryGetRsiKeyZoneEntryReason(
+                                    quote, quoteCandles, fifteenMinuteCandles, hourlyCandles, dailyCandles,
+                                    out var rsiEntryPrice, out var rsiEntryReason);
+                                if (entrySatisfied)
+                                {
+                                    entryPrice = rsiEntryPrice;
+                                    entryReason = rsiEntryReason;
+                                }
+                                else
+                                {
+                                    entryReason = $"EMA+VWAP={emaVwapReason}; {rsiEntryReason}";
+                                }
+                            }
+                            catch (Exception ex)
+                            {
+                                _logger.LogWarning(ex,
+                                    "RSI key-zone entry evaluation failed to load history. Symbol={Symbol}, Token={Token}",
+                                    quote.TradingSymbol, quote.SymbolToken);
+                                entryReason = $"EMA+VWAP={emaVwapReason}; RsiKeyZoneHistoryUnavailable";
+                            }
+                        }
+
                         _logger.LogInformation(
                             "ENTRY PRICE EVALUATION IST={Time:yyyy-MM-dd HH:mm:ss.fff} Symbol={Symbol} Token={Token} LTP={Ltp:F2} EntryPrice={EntryPrice:F2} CandleCount={CandleCount} EntryConditionSatisfied={Satisfied} Reason={Reason}",
                             GetIndianTime(), quote.TradingSymbol, quote.SymbolToken, quote.Ltp, entryPrice, quoteCandles.Count, entrySatisfied, entryReason);
