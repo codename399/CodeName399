@@ -237,10 +237,46 @@ namespace CodeName399.Kite.API.Helpers
                 StringComparison.OrdinalIgnoreCase);
             var color = isPaper ? "#0d6efd" : "#198754";
             var title = isPaper ? "PAPER BUY ORDER EXECUTED" : "BUY ORDER EXECUTED";
-            var rows = new StringBuilder();
+            return BuildTradeDetailsEmail(trade, title, color);
+        }
 
-            // Reflect over TradeOrder so every persisted/public TradeOrder field is included,
-            // including inherited audit properties, without maintaining a fragile field list.
+        public static string BuildTrailingStopActivationEmail(
+            TradeOrder trade,
+            decimal achievedPrice,
+            DateTime achievedTime)
+        {
+            ArgumentNullException.ThrowIfNull(trade);
+
+            var additionalRows = new[]
+            {
+                ("Target achieved price", FormatValue("AchievedPrice", achievedPrice)),
+                ("Target achieved time", FormatTradeTime(achievedTime)),
+                ("Active trailing stop", FormatValue(nameof(trade.TrailingStopLoss), trade.TrailingStopLoss))
+            };
+            return BuildTradeDetailsEmail(
+                trade,
+                "TARGET ACHIEVED - TRAILING STOP ACTIVATED",
+                "#198754",
+                additionalRows);
+        }
+
+        private static string BuildTradeDetailsEmail(
+            TradeOrder trade,
+            string title,
+            string color,
+            (string Label, string Value)[]? additionalRows = null)
+        {
+            var rows = new StringBuilder();
+            foreach (var (label, value) in additionalRows ?? [])
+            {
+                rows.Append("<tr style=\"background:#ecfdf5;\"><th>")
+                    .Append(H(label))
+                    .Append("</th><td>")
+                    .Append(H(value))
+                    .AppendLine("</td></tr>");
+            }
+
+            // Include every persisted trade field, including inherited audit properties.
             foreach (var property in typeof(TradeOrder).GetProperties(
                          System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public)
                      .OrderBy(p => p.MetadataToken))
@@ -255,13 +291,11 @@ namespace CodeName399.Kite.API.Helpers
                 }
                 catch (Exception ex)
                 {
-                    Log.Warning(ex, "Unable to read TradeOrder property for buy email. Property={Property}", property.Name);
+                    Log.Warning(ex, "Unable to read TradeOrder property for trade email. Property={Property}", property.Name);
                     value = "<unavailable>";
                 }
 
-                rows.Append("<tr style=\"background:")
-                    .Append("#eff6ff")
-                    .Append(";\"><th>")
+                rows.Append("<tr style=\"background:#eff6ff;\"><th>")
                     .Append(H(property.Name))
                     .Append("</th><td>")
                     .Append(H(FormatValue(property.Name, value)))
@@ -292,7 +326,7 @@ thead th { background:#0d6efd; color:#fff; }
 <body>
 <div class="container">
   <div class="header">
-    <h2>{{title}}</h2>
+    <h2>{{H(title)}}</h2>
     <p>{{H(trade.Symbol)}} · {{H(trade.Exchange)}} · {{H(trade.ExecutionMode)}}</p>
   </div>
   <div class="content">

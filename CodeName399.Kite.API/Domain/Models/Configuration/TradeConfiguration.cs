@@ -13,6 +13,7 @@ namespace CodeName399.Kite.API.Models.Configuration
         public bool EnableNotification { get; set; } = true;
         /// <summary>When disabled, stop-loss alerts are sent at each one-minute candle close below the stop.</summary>
         public bool EnableStopLossExecution { get; set; } = false;
+        /// <summary>After target achievement, trail the stop by the target-to-entry distance.</summary>
         public bool EnableTrailingStopLoss { get; set; } = false;
         public int MaxTrades { get; set; } = 1;
         /// <summary>Initial protective stop as a percentage below the actual entry reference price.</summary>

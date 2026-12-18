@@ -74,14 +74,14 @@ public sealed class MarketQuotePublisher : BackgroundService
                     Quantity = trade.Quantity,
                     Ltp = trade.EntryPrice,
                     TotalInvestment = trade.TotalInvestment,
-                    StopLoss = trade.StopLoss,
+                    StopLoss = trade.TrailingStopLoss > 0m ? trade.TrailingStopLoss : trade.StopLoss,
                     ProductType = "INTRADAY"
                 },
                 (_, quote) =>
                 {
                     quote.Quantity = trade.Quantity;
                     quote.TotalInvestment = trade.TotalInvestment;
-                    quote.StopLoss = trade.StopLoss;
+                    quote.StopLoss = trade.TrailingStopLoss > 0m ? trade.TrailingStopLoss : trade.StopLoss;
                     if (quote.Ltp <= 0) quote.Ltp = trade.EntryPrice;
                     return quote;
                 });
