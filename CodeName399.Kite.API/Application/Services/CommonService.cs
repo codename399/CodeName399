@@ -349,6 +349,7 @@
             quote.Ema21 = Math.Round(EmaCalculator.Calculate(completedCandles.Select(c => c.Close).ToList(), 21), 6, MidpointRounding.AwayFromZero);
             quote.PreviousCandleEma9 = Math.Round(EmaCalculator.Calculate(previousCandles.Select(c => c.Close).ToList(), 9), 6, MidpointRounding.AwayFromZero);
             quote.PreviousCandleEma21 = Math.Round(EmaCalculator.Calculate(previousCandles.Select(c => c.Close).ToList(), 21), 6, MidpointRounding.AwayFromZero);
+            quote.Vwap = Math.Round(EntryStrategyService.CalculateSessionVwap(completedCandles, _settings.Current.MarketOpenTime), 6, MidpointRounding.AwayFromZero);
         }
 
         public void ConfigureEntryWatchlist(IEnumerable<MarketQuoteData> quotes, Dictionary<string, List<Candle>> candles)
@@ -401,7 +402,7 @@
 
                         // Evaluate the completed-candle EMA crossover entry strategy once per candle close.
                         var entrySatisfied = EntryStrategyService.TryGetEntryReason(
-                            quote, quoteCandles, out var entryPrice, out var entryReason);
+                            quote, quoteCandles, _settings.Current, out var entryPrice, out var entryReason);
                         _logger.LogInformation(
                             "ENTRY PRICE EVALUATION IST={Time:yyyy-MM-dd HH:mm:ss.fff} Symbol={Symbol} Token={Token} LTP={Ltp:F2} EntryPrice={EntryPrice:F2} CandleCount={CandleCount} EntryConditionSatisfied={Satisfied} Reason={Reason}",
                             GetIndianTime(), quote.TradingSymbol, quote.SymbolToken, quote.Ltp, entryPrice, quoteCandles.Count, entrySatisfied, entryReason);

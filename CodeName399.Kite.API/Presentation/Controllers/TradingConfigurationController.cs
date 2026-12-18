@@ -89,6 +89,7 @@ namespace CodeName399.Kite.API.Controllers
                 }
 
                 configuration.Id = "DEFAULT";
+                TradingConfigurationValidator.Validate(configuration);
 
                 await _repository.UpdateAsync(configuration);
                 _provider.Update(configuration);
@@ -98,6 +99,15 @@ namespace CodeName399.Kite.API.Controllers
                     configuration.Id);
 
                 return Ok(configuration);
+            }
+            catch (InvalidOperationException ex)
+            {
+                _logger.LogWarning(ex, "Invalid trading configuration rejected.");
+                return BadRequest(new
+                {
+                    success = false,
+                    message = ex.Message
+                });
             }
             catch (Exception ex)
             {

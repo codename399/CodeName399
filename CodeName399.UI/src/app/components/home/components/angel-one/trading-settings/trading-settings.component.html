@@ -78,6 +78,26 @@
       </div>
     </section>
 
+    <section class="settings-card" *ngIf="sectionMatches('entry strategy', 'ema', 'vwap', 'proximity', 'cross')">
+      <div class="card-header">
+        <button type="button" class="accordion-trigger" (click)="toggleSection('entry')" [attr.aria-expanded]="openSection === 'entry'">
+          <span><h2>Entry Strategy</h2><p>EMA 9/21 completed-candle crossover with configurable session VWAP proximity.</p></span>
+          <span class="accordion-icon">{{ openSection === 'entry' ? '−' : '+' }}</span>
+        </button>
+      </div>
+      <div class="grid-4" *ngIf="openSection === 'entry'">
+        <label><span>VWAP proximity mode</span>
+          <select formControlName="entryVwapProximityMode">
+            <option value="DISABLED">Disabled - no entries</option>
+            <option value="ABSOLUTE">Absolute price distance</option>
+            <option value="PERCENTAGE">Percentage from VWAP</option>
+          </select>
+        </label>
+        <label><span>Absolute VWAP threshold</span><input type="number" formControlName="entryVwapAbsoluteThreshold" min="0.01" step="0.01"></label>
+        <label><span>VWAP percentage threshold</span><input type="number" formControlName="entryVwapPercentThreshold" min="0.01" max="99.99" step="0.01"></label>
+      </div>
+    </section>
+
     <section class="settings-card" *ngIf="sectionMatches('websocket', 'heartbeat', 'pong', 'retry', 'connectivity')">
       <div class="card-header">
         <button type="button" class="accordion-trigger" (click)="toggleSection('websocket')" [attr.aria-expanded]="openSection === 'websocket'">

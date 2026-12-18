@@ -4,7 +4,7 @@ import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { finalize } from 'rxjs';
 import { ToastService } from '../../../../../services/toast.service';
 import { AngelOneService } from '../../../services/angel-one.service';
-import { TradingConfiguration } from '../../../models/trading-settings';
+import { TradingConfiguration, VwapProximityMode } from '../../../models/trading-settings';
 
 @Component({
   selector: 'app-trading-settings',
@@ -53,6 +53,10 @@ export class TradingSettingsComponent implements OnInit {
     webSocketPongTimeoutSeconds: [30, [Validators.required, Validators.min(2)]],
     webSocketRetryInitialSeconds: [10, [Validators.required, Validators.min(1)]],
     webSocketRetryMaxSeconds: [60, [Validators.required, Validators.min(1)]],
+
+    entryVwapProximityMode: [VwapProximityMode.Disabled, Validators.required],
+    entryVwapAbsoluteThreshold: [null as number | null],
+    entryVwapPercentThreshold: [null as number | null],
 
     visibleColumns: ['star, symbol, reason, suggestion, stopLoss'],
     researchDataVersion: ['v1', Validators.required],
@@ -105,6 +109,9 @@ export class TradingSettingsComponent implements OnInit {
             webSocketPongTimeoutSeconds: config.webSocketPongTimeoutSeconds,
             webSocketRetryInitialSeconds: config.webSocketRetryInitialSeconds,
             webSocketRetryMaxSeconds: config.webSocketRetryMaxSeconds,
+            entryVwapProximityMode: config.entryVwapProximityMode ?? VwapProximityMode.Disabled,
+            entryVwapAbsoluteThreshold: config.entryVwapAbsoluteThreshold ?? null,
+            entryVwapPercentThreshold: config.entryVwapPercentThreshold ?? null,
             visibleColumns: (config.visibleColumns ?? []).join(', '),
             researchDataVersion: config.researchDataVersion,
             rawMarketDataEnabled: raw?.enabled ?? true,
@@ -158,6 +165,11 @@ export class TradingSettingsComponent implements OnInit {
       webSocketPongTimeoutSeconds: Number(v.webSocketPongTimeoutSeconds),
       webSocketRetryInitialSeconds: Number(v.webSocketRetryInitialSeconds),
       webSocketRetryMaxSeconds: Number(v.webSocketRetryMaxSeconds),
+      entryVwapProximityMode: v.entryVwapProximityMode as VwapProximityMode,
+      entryVwapAbsoluteThreshold: v.entryVwapAbsoluteThreshold === null
+        ? null : Number(v.entryVwapAbsoluteThreshold),
+      entryVwapPercentThreshold: v.entryVwapPercentThreshold === null
+        ? null : Number(v.entryVwapPercentThreshold),
       visibleColumns: this.csv(v.visibleColumns),
       researchDataVersion: String(v.researchDataVersion),
       rawMarketData: {

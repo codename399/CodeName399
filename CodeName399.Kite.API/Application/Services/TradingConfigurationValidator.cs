@@ -1,4 +1,5 @@
 using CodeName399.Kite.API.Models.Configuration;
+using CodeName399.Kite.API.Models.Enum;
 
 namespace CodeName399.Kite.API.Services;
 
@@ -13,9 +14,23 @@ public static class TradingConfigurationValidator
 
         if (configuration.StopLossPercent <= 0m || configuration.StopLossPercent >= 100m)
             throw new InvalidOperationException("StopLossPercent must be greater than 0 and less than 100.");
+
+        var proximityMode = configuration.EntryVwapProximityMode;
+        if (proximityMode == VwapProximityMode.ABSOLUTE)
+        {
+            if (configuration.EntryVwapAbsoluteThreshold is null || configuration.EntryVwapAbsoluteThreshold <= 0m)
+                throw new InvalidOperationException("EntryVwapAbsoluteThreshold must be greater than 0 when ABSOLUTE mode is configured.");
+        }
+        else if (proximityMode == VwapProximityMode.PERCENTAGE)
+        {
+            if (configuration.EntryVwapPercentThreshold is null || configuration.EntryVwapPercentThreshold <= 0m || configuration.EntryVwapPercentThreshold >= 100m)
+                throw new InvalidOperationException("EntryVwapPercentThreshold must be greater than 0 and less than 100 when PERCENTAGE mode is configured.");
+        }
+        else if (!Enum.IsDefined(proximityMode))
+            throw new InvalidOperationException("EntryVwapProximityMode must be Disabled, Absolute, or Percentage.");
+
         if (!configuration.EnableStopLossExecution)
             return;
-
 
         if (configuration.MinimumStockPrice <= 0m)
             throw new InvalidOperationException("MinimumStockPrice must be greater than 0.");

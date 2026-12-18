@@ -1,6 +1,8 @@
 namespace CodeName399.Kite.API.Models.Configuration
 {
+    using MongoDB.Bson;
     using MongoDB.Bson.Serialization.Attributes;
+    using CodeName399.Kite.API.Models.Enum;
     using System;
     using System.Collections.Generic;
 
@@ -42,6 +44,13 @@ namespace CodeName399.Kite.API.Models.Configuration
         public int WebSocketPongTimeoutSeconds { get; set; } = 30;
         public int WebSocketRetryInitialSeconds { get; set; } = 10;
         public int WebSocketRetryMaxSeconds { get; set; } = 60;
+        /// <summary>VWAP entry threshold mode. Persisted as a string for compatibility with existing configuration documents.</summary>
+        [BsonRepresentation(BsonType.String)]
+        public VwapProximityMode EntryVwapProximityMode { get; set; } = VwapProximityMode.PERCENTAGE;
+        /// <summary>Configured absolute price-distance threshold from session VWAP.</summary>
+        public decimal? EntryVwapAbsoluteThreshold { get; set; }
+        /// <summary>Configured percentage-distance threshold from session VWAP.</summary>
+        public decimal? EntryVwapPercentThreshold { get; set; }
         public List<string>? VisibleColumns { get; set; } = [];
         public bool AutoSquareOff { get; set; } = true;
         public decimal PaperTradingBalance { get; set; } = 100000m;

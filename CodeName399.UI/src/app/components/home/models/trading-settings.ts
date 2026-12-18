@@ -1,3 +1,9 @@
+export enum VwapProximityMode {
+  Disabled = 'DISABLED',
+  Absolute = 'ABSOLUTE',
+  Percentage = 'PERCENTAGE',
+}
+
 export interface RawMarketDataSettings {
   enabled: boolean;
   storagePath: string;
@@ -34,6 +40,9 @@ export interface TradingConfiguration {
   webSocketPongTimeoutSeconds: number;
   webSocketRetryInitialSeconds: number;
   webSocketRetryMaxSeconds: number;
+  entryVwapProximityMode: VwapProximityMode;
+  entryVwapAbsoluteThreshold: number | null;
+  entryVwapPercentThreshold: number | null;
   visibleColumns: string[];
   autoSquareOff: boolean;
   paperTradingBalance: number;
