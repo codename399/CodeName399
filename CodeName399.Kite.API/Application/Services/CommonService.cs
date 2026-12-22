@@ -483,8 +483,8 @@
                             var tradeOrder = MarketQuoteData.ToTradeOrder(quote, _settings.Current.EnableAutoTrading);
                             tradeOrder.EntryReason = entryReason;
                             tradeOrder.EntryPrice = entryPrice;
-                            tradeOrder.StopLoss = Math.Round(entryPrice - (quote.LowestPriceChange * 2m), 2, MidpointRounding.AwayFromZero);
-                            tradeOrder.TargetPrice = Math.Round(entryPrice + (quote.LowestPriceChange * 2m), 2, MidpointRounding.AwayFromZero);
+                            tradeOrder.StopLoss = Math.Round(entryPrice - (quote.LowestPriceChange), 2, MidpointRounding.AwayFromZero);
+                            tradeOrder.TargetPrice = Math.Round(entryPrice + quote.LowestPriceChange, 2, MidpointRounding.AwayFromZero);
                             tradeOrder.TrailingStopLoss = 0m;
 
                             _logger.LogInformation(
