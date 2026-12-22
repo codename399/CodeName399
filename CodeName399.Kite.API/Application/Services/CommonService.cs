@@ -412,6 +412,25 @@
                             var emaVwapReason = entryReason;
                             try
                             {
+                                var rsiExecutionCandles = quoteCandles;
+                                if (quoteCandles.Count < 16)
+                                {
+                                    var historicalExecutionCandles = await _historicalData.GetOrRefreshAsync(
+                                        quote.SymbolToken, quote.TradingSymbol, "ONE_MINUTE", quote.Exchange);
+                                    var currentMinute = GetIndianTime();
+                                    var latestCompletedMinute = new DateTime(
+                                        currentMinute.Year, currentMinute.Month, currentMinute.Day,
+                                        currentMinute.Hour, currentMinute.Minute, 0,
+                                        DateTimeKind.Unspecified).AddMinutes(-1);
+                                    rsiExecutionCandles = historicalExecutionCandles
+                                        .Where(c => c.Timestamp <= latestCompletedMinute)
+                                        .Concat(quoteCandles)
+                                        .GroupBy(c => c.Timestamp)
+                                        .Select(g => g.Last())
+                                        .OrderBy(c => c.Timestamp)
+                                        .ToList();
+                                }
+
                                 var dailyCandles = await _historicalData.GetOrRefreshAsync(
                                     quote.SymbolToken, quote.TradingSymbol, "ONE_DAY", quote.Exchange);
                                 var hourlyCandles = await _historicalData.GetOrRefreshAsync(
@@ -420,7 +439,7 @@
                                     quote.SymbolToken, quote.TradingSymbol, "FIFTEEN_MINUTE", quote.Exchange);
 
                                 entrySatisfied = EntryStrategyService.TryGetRsiKeyZoneEntryReason(
-                                    quote, quoteCandles, fifteenMinuteCandles, hourlyCandles, dailyCandles,
+                                    quote, rsiExecutionCandles, fifteenMinuteCandles, hourlyCandles, dailyCandles,
                                     out var rsiEntryPrice, out var rsiEntryReason);
                                 if (entrySatisfied)
                                 {

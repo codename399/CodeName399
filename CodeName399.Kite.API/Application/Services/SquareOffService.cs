@@ -47,10 +47,46 @@ public sealed class SquareOffService
             return;
         }
 
-        token.ThrowIfCancellationRequested();
+        var candles = new Dictionary<string, List<Candle>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var trade in ownedStocks.Values)
+        {
+            token.ThrowIfCancellationRequested();
+
+            decimal exitPrice = trade.EntryPrice;
+            try
+            {
+                var ltp = await _angel.GetLtpDataAsync(
+                    trade.Exchange,
+                    trade.Symbol,
+                    trade.SymbolToken,
+                    token);
+                if (ltp.HasValue && ltp.Value > 0m)
+                    exitPrice = ltp.Value;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex,
+                    "Unable to fetch square-off LTP; using entry price for paper close. Symbol={Symbol}",
+                    trade.Symbol);
+            }
+
+            var timestamp = _marketClock.Now;
+            candles[trade.SymbolToken] =
+            [
+                new Candle
+                {
+                    Timestamp = timestamp,
+                    Open = exitPrice,
+                    High = exitPrice,
+                    Low = exitPrice,
+                    Close = exitPrice
+                }
+            ];
+        }
+
         await _commonService.PlaceSellOrder(
             ownedStocks,
-            new Dictionary<string, List<Candle>>(),
+            candles,
             forceSquareOff: true);
 
         _logger.LogInformation(

@@ -48,9 +48,9 @@ namespace CodeName399.Kite.API.Models.Configuration
         [BsonRepresentation(BsonType.String)]
         public VwapProximityMode EntryVwapProximityMode { get; set; } = VwapProximityMode.PERCENTAGE;
         /// <summary>Configured absolute price-distance threshold from session VWAP.</summary>
-        public decimal? EntryVwapAbsoluteThreshold { get; set; }
+        public decimal? EntryVwapAbsoluteThreshold { get; set; } = 2.0m;
         /// <summary>Configured percentage-distance threshold from session VWAP.</summary>
-        public decimal? EntryVwapPercentThreshold { get; set; }
+        public decimal? EntryVwapPercentThreshold { get; set; } = 1.0m;
         public List<string>? VisibleColumns { get; set; } = [];
         public bool AutoSquareOff { get; set; } = true;
         public decimal PaperTradingBalance { get; set; } = 100000m;

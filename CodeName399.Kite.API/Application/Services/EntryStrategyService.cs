@@ -119,7 +119,11 @@ public static class EntryStrategyService
     {
         const int rsiPeriod = 14;
         var execution = NormalizeCandles(executionCandles);
-        entryPrice = execution.Count > 0 ? execution[^1].Close : quote?.Ltp ?? 0m;
+        entryPrice = quote?.Ask > 0m
+            ? quote.Ask
+            : quote?.Ltp > 0m
+                ? quote.Ltp
+                : execution.Count > 0 ? execution[^1].Close : 0m;
         if (execution.Count < rsiPeriod + 2)
         {
             reason = $"RsiKeyZoneInsufficientExecutionCandles Required={rsiPeriod + 2}, Loaded={execution.Count}";

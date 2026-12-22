@@ -86,10 +86,12 @@ public sealed class MarketCandleBuilder : BackgroundService
                 instrumentCandles.LatestMinute = minute;
                 instrumentCandles.EarliestTickTimeUtc = exchangeTimeUtc;
                 instrumentCandles.LatestTickTimeUtc = exchangeTimeUtc;
-                if (tick.DayVolume < instrumentCandles.PreviousDayVolume)
+                if (!instrumentCandles.HasPreviousDayVolume)
+                    instrumentCandles.MinuteVolumeBaseline = tick.DayVolume;
+                else if (tick.DayVolume < instrumentCandles.PreviousDayVolume)
                     instrumentCandles.MinuteVolumeBaseline = 0;
                 else
-                    instrumentCandles.MinuteVolumeBaseline = tick.DayVolume;
+                    instrumentCandles.MinuteVolumeBaseline = instrumentCandles.PreviousDayVolume;
 
                 instrumentCandles.ByMinute.Add(minute, new Candle
                 {
@@ -98,10 +100,11 @@ public sealed class MarketCandleBuilder : BackgroundService
                     High = tick.Ltp,
                     Low = tick.Ltp,
                     Close = tick.Ltp,
-                    Volume = 0m
+                    Volume = tick.DayVolume - instrumentCandles.MinuteVolumeBaseline
                 });
 
                 instrumentCandles.PreviousDayVolume = tick.DayVolume;
+                instrumentCandles.HasPreviousDayVolume = true;
 
                 while (instrumentCandles.ByMinute.Count > MaximumCandlesPerInstrument)
                     instrumentCandles.ByMinute.Remove(instrumentCandles.ByMinute.Keys.First());
@@ -116,14 +119,19 @@ public sealed class MarketCandleBuilder : BackgroundService
                 instrumentCandles.EarliestTickTimeUtc = exchangeTimeUtc;
                 candle.Open = tick.Ltp;
             }
-            if (tick.DayVolume >= instrumentCandles.PreviousDayVolume)
+            if (tick.DayVolume < instrumentCandles.PreviousDayVolume)
+            {
+                instrumentCandles.MinuteVolumeBaseline = 0;
+                candle.Volume = tick.DayVolume;
+            }
+            else
             {
                 var baseline = instrumentCandles.MinuteVolumeBaseline;
                 candle.Volume = tick.DayVolume >= baseline
                     ? tick.DayVolume - baseline
                     : 0m;
-                instrumentCandles.PreviousDayVolume = tick.DayVolume;
             }
+            instrumentCandles.PreviousDayVolume = tick.DayVolume;
             if (exchangeTimeUtc >= instrumentCandles.LatestTickTimeUtc)
             {
                 candle.Close = tick.Ltp;
@@ -151,5 +159,6 @@ public sealed class MarketCandleBuilder : BackgroundService
         public DateTime LatestTickTimeUtc { get; set; }
         public long MinuteVolumeBaseline { get; set; }
         public long PreviousDayVolume { get; set; }
+        public bool HasPreviousDayVolume { get; set; }
     }
 }

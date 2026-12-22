@@ -90,6 +90,13 @@ namespace CodeName399.Kite.API.Application.BackgroundServices
 
                     if (_marketClock.IsTradingDay && now >= _marketClock.MarketClose && _lastDailySummaryDate != today)
                     {
+                        if (_settings.Current.AutoSquareOff)
+                        {
+                            using var squareOffScope = _scopeFactory.CreateScope();
+                            await squareOffScope.ServiceProvider.GetRequiredService<SquareOffService>()
+                                .ExecuteAtMarketCloseAsync(stoppingToken);
+                        }
+
                         using var summaryScope = _scopeFactory.CreateScope();
                         var summaryService = summaryScope.ServiceProvider.GetRequiredService<IDailySummaryService>();
                         if (await summaryService.SendDailySummaryAsync()) _lastDailySummaryDate = today;
