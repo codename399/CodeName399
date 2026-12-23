@@ -73,8 +73,11 @@ public class BrokerageCalculatorService : IBrokerageCalculatorService
 
         var response = await _angel.EstimateChargesAsync(request);
 
-        if (!response.Status)
-            throw new Exception(response.Message);
+        if (!response.IsSuccessful)
+            throw new InvalidOperationException(
+                string.IsNullOrWhiteSpace(response.Message)
+                    ? "Angel One returned an unsuccessful brokerage estimate response."
+                    : response.Message);
 
         var charge = new BrokerageCharge
         {

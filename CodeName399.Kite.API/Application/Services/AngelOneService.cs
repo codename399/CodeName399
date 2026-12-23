@@ -631,11 +631,17 @@ public partial class AngelOneService : IAngelOneService
         {
             var result = await _requestHelper.SendAsync<BrokerageEstimateResponse>(request);
 
-            if (!result.Status)
-            {
-                _logger.LogWarning("Brokerage estimate failed. Message={Message}", result.Message);
+            if (!result.Status && result.Success)
+                result.Status = true;
 
-                throw new Exception(result.Message);
+            if (!result.IsSuccessful)
+            {
+                var message = string.IsNullOrWhiteSpace(result.Message)
+                    ? "Angel One returned an unsuccessful brokerage estimate response."
+                    : result.Message;
+                _logger.LogWarning("Brokerage estimate failed. Message={Message}", message);
+
+                throw new InvalidOperationException(message);
             }
 
             return result;

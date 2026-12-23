@@ -7,6 +7,12 @@ namespace CodeName399.Kite.API.Models
         [JsonPropertyName("status")]
         public bool Status { get; set; }
 
+        [JsonPropertyName("success")]
+        public bool Success { get; set; }
+
+        [JsonIgnore]
+        public bool IsSuccessful => Status || Success;
+
         [JsonPropertyName("message")]
         public string Message { get; set; } = "";
 
