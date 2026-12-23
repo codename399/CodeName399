@@ -69,9 +69,8 @@ namespace CodeName399.Extensions
             services.AddSingleton<PaperPortfolioService>();
             services.AddSingleton<CommonService>();
             services.AddSingleton<MarketQuotePublisher>();
-            services.AddSingleton<MarketCandleBuilder>();
             services.AddSingleton<CandleFileStoreService>();
-            services.AddSingleton<HistoricalDataService>();
+            services.AddSingleton<MarketCandleBuilder>();
         }
 
         public static void AddScopedServiceDependencies(this IServiceCollection services)

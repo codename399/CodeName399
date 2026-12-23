@@ -39,8 +39,6 @@
 
         private readonly MarketCandleBuilder _candleBuilder;
 
-        private readonly HistoricalDataService _historicalData;
-
         protected readonly IBrokerageCalculatorService _brokerage;
 
         private static readonly TimeZoneInfo IndianTimeZone =
@@ -82,8 +80,7 @@
         TradeCloseHistoryStore tradeCloseStore,
         IAngelWebSocketClient webSocket,
         MarketQuotePublisher quotePublisher,
-        MarketCandleBuilder candleBuilder,
-        HistoricalDataService historicalData
+        MarketCandleBuilder candleBuilder
         )
         {
             _logger = logger;
@@ -99,7 +96,6 @@
             _webSocket = webSocket;
             _quotePublisher = quotePublisher;
             _candleBuilder = candleBuilder;
-            _historicalData = historicalData;
         }
 
         public DateTime GetIndianTime()
@@ -310,7 +306,7 @@
             return true;
         }
 
-        public Task<(List<MarketQuoteData> Quotes, Dictionary<string, List<Candle>> Candles)> GetTopQuotes(
+        public async Task<(List<MarketQuoteData> Quotes, Dictionary<string, List<Candle>> Candles)> GetTopQuotes(
             List<MarketQuoteData> quotes,
             Dictionary<string, TradeOrder> ownedStocks,
             int count,
@@ -328,12 +324,12 @@
             var candlesByToken = new Dictionary<string, List<Candle>>(StringComparer.OrdinalIgnoreCase);
             foreach (var quote in topQuotes)
             {
-                var candles = _candleBuilder.GetCompletedCandles(quote.SymbolToken, candleCloseTime);
+                var candles = await _candleBuilder.GetCompletedCandlesAsync(quote.SymbolToken, candleCloseTime);
                 candlesByToken[quote.SymbolToken] = candles;
                 UpdateQuoteIndicators(quote, candles);
             }
 
-            return Task.FromResult((topQuotes, candlesByToken));
+            return (topQuotes, candlesByToken);
         }
 
         private void UpdateQuoteIndicators(MarketQuoteData quote, List<Candle> completedCandles)
@@ -413,30 +409,15 @@
                             try
                             {
                                 var rsiExecutionCandles = quoteCandles;
-                                if (quoteCandles.Count < 16)
-                                {
-                                    var historicalExecutionCandles = await _historicalData.GetOrRefreshAsync(
-                                        quote.SymbolToken, quote.TradingSymbol, "ONE_MINUTE", quote.Exchange);
-                                    var currentMinute = GetIndianTime();
-                                    var latestCompletedMinute = new DateTime(
-                                        currentMinute.Year, currentMinute.Month, currentMinute.Day,
-                                        currentMinute.Hour, currentMinute.Minute, 0,
-                                        DateTimeKind.Unspecified).AddMinutes(-1);
-                                    rsiExecutionCandles = historicalExecutionCandles
-                                        .Where(c => c.Timestamp <= latestCompletedMinute)
-                                        .Concat(quoteCandles)
-                                        .GroupBy(c => c.Timestamp)
-                                        .Select(g => g.Last())
-                                        .OrderBy(c => c.Timestamp)
-                                        .ToList();
-                                }
-
-                                var dailyCandles = await _historicalData.GetOrRefreshAsync(
-                                    quote.SymbolToken, quote.TradingSymbol, "ONE_DAY", quote.Exchange);
-                                var hourlyCandles = await _historicalData.GetOrRefreshAsync(
-                                    quote.SymbolToken, quote.TradingSymbol, "ONE_HOUR", quote.Exchange);
-                                var fifteenMinuteCandles = await _historicalData.GetOrRefreshAsync(
-                                    quote.SymbolToken, quote.TradingSymbol, "FIFTEEN_MINUTE", quote.Exchange);
+                                var signalCloseTime = rsiExecutionCandles.Count > 0
+                                    ? rsiExecutionCandles[^1].Timestamp.AddMinutes(1)
+                                    : GetNextCandleCloseTime();
+                                var fifteenMinuteCandles = await _candleBuilder.GetAggregatedCandlesAsync(
+                                    quote.SymbolToken, signalCloseTime, TimeSpan.FromMinutes(15));
+                                var hourlyCandles = await _candleBuilder.GetAggregatedCandlesAsync(
+                                    quote.SymbolToken, signalCloseTime, TimeSpan.FromHours(1));
+                                var dailyCandles = await _candleBuilder.GetAggregatedCandlesAsync(
+                                    quote.SymbolToken, signalCloseTime, TimeSpan.FromDays(1));
 
                                 entrySatisfied = EntryStrategyService.TryGetRsiKeyZoneEntryReason(
                                     quote, rsiExecutionCandles, fifteenMinuteCandles, hourlyCandles, dailyCandles,
@@ -454,9 +435,9 @@
                             catch (Exception ex)
                             {
                                 _logger.LogWarning(ex,
-                                    "RSI key-zone entry evaluation failed to load history. Symbol={Symbol}, Token={Token}",
+                                    "RSI key-zone entry evaluation failed with local candles. Symbol={Symbol}, Token={Token}",
                                     quote.TradingSymbol, quote.SymbolToken);
-                                entryReason = $"EMA+VWAP={emaVwapReason}; RsiKeyZoneHistoryUnavailable";
+                                entryReason = $"EMA+VWAP={emaVwapReason}; RsiKeyZoneLocalCandlesUnavailable";
                             }
                         }
 

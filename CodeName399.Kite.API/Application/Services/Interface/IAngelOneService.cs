@@ -7,14 +7,6 @@ public interface IAngelOneService
 {
     Task<AngelOneLoginData> GetLoginDataAsync();
 
-    Task<List<Candle>> DownloadHistoricalCandlesAsync(
-        string symbolToken,
-        string interval = "ONE_MINUTE",
-        DateTime? fromDate = null,
-        DateTime? toDate = null,
-        string exchange = "NSE",
-        CancellationToken cancellationToken = default);
-
     Task<decimal> GetAvailableBalanceAsync();
 
     Task<decimal?> GetLtpDataAsync(string exchange, string tradingSymbol, string symbolToken, CancellationToken cancellationToken = default);

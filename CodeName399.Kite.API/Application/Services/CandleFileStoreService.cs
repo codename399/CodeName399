@@ -5,7 +5,7 @@ using CodeName399.Kite.API.Models.Indicator;
 
 namespace CodeName399.Kite.API.Application.Services;
 
-/// <summary>Persistent JSON storage for candles downloaded from the historical API; creates its storage directory on demand.</summary>
+/// <summary>Persistent JSON storage for locally built and downloaded candle data.</summary>
 public sealed class CandleFileStoreService
 {
     private readonly ILogger<CandleFileStoreService> _logger;
@@ -17,14 +17,11 @@ public sealed class CandleFileStoreService
     {
         _logger = logger;
         var configured = Environment.GetEnvironmentVariable(EnvironmentConstants.CandleStoragePath);
-        // A missing environment variable must not prevent the trading service from
-        // starting. Use a deterministic local folder, while honoring the configured
-        // production path whenever it is supplied.
         _directory = Path.GetFullPath(string.IsNullOrWhiteSpace(configured)
             ? Path.Combine(AppContext.BaseDirectory, "Candles")
             : Environment.ExpandEnvironmentVariables(configured.Trim()));
         Directory.CreateDirectory(_directory);
-        _logger.LogInformation("Historical candle JSON storage configured: {CandleDirectory}", _directory);
+        _logger.LogInformation("Candle JSON storage configured: {CandleDirectory}", _directory);
     }
 
     public async Task<List<Candle>> GetAsync(string token, string symbol, string interval, CancellationToken ct = default)
@@ -36,7 +33,7 @@ public sealed class CandleFileStoreService
         try { return await ReadFileAsync(GetPath(token, interval), ct); }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Unable to read historical candle file. Symbol={Symbol} Token={Token}", symbol, token);
+            _logger.LogError(ex, "Unable to read candle file. Symbol={Symbol} Token={Token}", symbol, token);
             return [];
         }
         finally { gate.Release(); }
@@ -56,18 +53,15 @@ public sealed class CandleFileStoreService
                 .GroupBy(c => c.Timestamp).Select(g => g.Last())
                 .OrderBy(c => c.Timestamp).ToList();
             await WriteFileAsync(path, merged, ct);
-            _logger.LogInformation("HISTORICAL CANDLES SAVED Symbol={Symbol} Token={Token} Interval={Interval} Count={Count}", symbol, token, interval, merged.Count);
+            _logger.LogDebug("CANDLES SAVED Symbol={Symbol} Token={Token} Interval={Interval} Count={Count}", symbol, token, interval, merged.Count);
         }
         finally { gate.Release(); }
     }
 
     private async Task WriteFileAsync(string path, List<Candle> candles, CancellationToken ct)
     {
-        // Recreate the directory immediately before writing as deployments may
-        // clean/recreate storage folders while the service is running.
         var directory = Path.GetDirectoryName(path);
-        if (!string.IsNullOrWhiteSpace(directory))
-            Directory.CreateDirectory(directory);
+        if (!string.IsNullOrWhiteSpace(directory)) Directory.CreateDirectory(directory);
 
         var temp = path + $".{Guid.NewGuid():N}.tmp";
         try
@@ -92,14 +86,7 @@ public sealed class CandleFileStoreService
         static string Safe(string value) => string.Concat((value ?? "unknown").Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
         return Path.Combine(_directory, Safe(token) + "_" + Safe(interval) + ".json");
     }
+
     private static string Key(string token, string interval) => token + "|" + interval;
     private static bool IsValid(Candle c) => c != null && c.Open > 0m && c.Close > 0m && c.High >= c.Low;
-
-    public static TimeSpan IntervalDuration(string interval) => interval?.ToUpperInvariant() switch
-    {
-        "ONE_MINUTE" or "1MIN" or "1M" => TimeSpan.FromMinutes(1),
-        "FIVE_MINUTE" or "5MIN" or "5M" => TimeSpan.FromMinutes(5),
-        "THIRTY_MINUTE" or "30MIN" or "30M" => TimeSpan.FromMinutes(30),
-        _ => TimeSpan.FromMinutes(1)
-    };
 }

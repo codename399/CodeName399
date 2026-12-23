@@ -13,13 +13,29 @@ public sealed class MarketCandleBuilder : BackgroundService
 
     private readonly IAngelWebSocketClient _webSocket;
     private readonly ILogger<MarketCandleBuilder> _logger;
+    private readonly CandleFileStoreService _candleStore;
     private readonly ConcurrentDictionary<string, InstrumentCandles> _candles =
         new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, byte> _loadedTokens =
+        new(StringComparer.OrdinalIgnoreCase);
 
-    public MarketCandleBuilder(IAngelWebSocketClient webSocket, ILogger<MarketCandleBuilder> logger)
+    public MarketCandleBuilder(
+        IAngelWebSocketClient webSocket,
+        CandleFileStoreService candleStore,
+        ILogger<MarketCandleBuilder> logger)
     {
         _webSocket = webSocket;
+        _candleStore = candleStore;
         _logger = logger;
+    }
+
+    public async Task<List<Candle>> GetCompletedCandlesAsync(string symbolToken, DateTime candleCloseTime)
+    {
+        await EnsureLoadedAsync(symbolToken);
+        var candles = GetCompletedCandles(symbolToken, candleCloseTime);
+        if (candles.Count > 0)
+            await _candleStore.SaveAsync(symbolToken, "", "ONE_MINUTE", candles);
+        return candles;
     }
 
     public List<Candle> GetCompletedCandles(string symbolToken, DateTime candleCloseTime)
@@ -35,6 +51,89 @@ public sealed class MarketCandleBuilder : BackgroundService
                 .Select(x => Copy(x.Value))
                 .ToList();
         }
+    }
+
+    public async Task<List<Candle>> GetAggregatedCandlesAsync(string symbolToken, DateTime candleCloseTime, TimeSpan interval)
+    {
+        var minuteCandles = await GetCompletedCandlesAsync(symbolToken, candleCloseTime);
+        if (minuteCandles.Count == 0)
+            return [];
+
+        if (interval == TimeSpan.FromMinutes(1))
+            return minuteCandles;
+
+        var grouped = minuteCandles
+            .GroupBy(candle => GetBucketStart(candle.Timestamp, interval))
+            .Select(group =>
+            {
+                var ordered = group.OrderBy(candle => candle.Timestamp).ToList();
+                var bucketEnd = GetBucketStart(ordered[^1].Timestamp, interval).Add(interval);
+                if (bucketEnd > candleCloseTime)
+                    return null;
+
+                return new Candle
+                {
+                    Timestamp = group.Key,
+                    Open = ordered[0].Open,
+                    High = ordered.Max(candle => candle.High),
+                    Low = ordered.Min(candle => candle.Low),
+                    Close = ordered[^1].Close,
+                    Volume = ordered.Sum(candle => candle.Volume)
+                };
+            })
+            .Where(candle => candle != null)
+            .Select(candle => candle!)
+            .OrderBy(candle => candle.Timestamp)
+            .ToList();
+
+        return grouped;
+    }
+
+    private async Task EnsureLoadedAsync(string symbolToken)
+    {
+        if (string.IsNullOrWhiteSpace(symbolToken) || !_loadedTokens.TryAdd(symbolToken, 1))
+            return;
+
+        try
+        {
+            var stored = await _candleStore.GetAsync(symbolToken, "", "ONE_MINUTE");
+            if (stored.Count == 0)
+                return;
+
+            var instrumentCandles = _candles.GetOrAdd(symbolToken, _ => new InstrumentCandles());
+            lock (instrumentCandles.Gate)
+            {
+                foreach (var candle in stored)
+                {
+                    if (!instrumentCandles.ByMinute.ContainsKey(candle.Timestamp))
+                        instrumentCandles.ByMinute.Add(candle.Timestamp, Copy(candle));
+                }
+
+                if (instrumentCandles.ByMinute.Count > 0)
+                    instrumentCandles.LatestMinute = instrumentCandles.ByMinute.Keys.Max();
+            }
+        }
+        catch (Exception ex)
+        {
+            _loadedTokens.TryRemove(symbolToken, out _);
+            _logger.LogWarning(ex, "Failed to restore locally built candles. Token={Token}", symbolToken);
+        }
+    }
+
+    private static DateTime GetBucketStart(DateTime timestamp, TimeSpan interval)
+    {
+        if (interval == TimeSpan.FromDays(1))
+            return timestamp.Date;
+
+        var minutes = (int)interval.TotalMinutes;
+        return new DateTime(
+            timestamp.Year,
+            timestamp.Month,
+            timestamp.Day,
+            timestamp.Hour,
+            timestamp.Minute / minutes * minutes,
+            0,
+            DateTimeKind.Unspecified);
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -63,6 +162,8 @@ public sealed class MarketCandleBuilder : BackgroundService
             _logger.LogWarning("Ignoring market tick without an exchange timestamp. Token={Token}", tick.SymbolToken);
             return;
         }
+
+        _ = EnsureLoadedAsync(tick.SymbolToken);
 
         var exchangeTimeUtc = DateTime.SpecifyKind(tick.ExchangeTime, DateTimeKind.Utc);
         var marketTime = TimeZoneInfo.ConvertTimeFromUtc(exchangeTimeUtc, IndianTimeZone);
