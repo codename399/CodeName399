@@ -125,7 +125,16 @@ public sealed class AngelOneSessionProvider
 
         using var document = JsonDocument.Parse(responseBody);
         var root = document.RootElement;
-        if (!root.TryGetProperty("success", out var success) || !success.GetBoolean())
+        if (!root.TryGetProperty("status", out var authenticationStatus)
+            && !root.TryGetProperty("success", out authenticationStatus))
+        {
+            throw new InvalidDataException("Angel One authentication returned no status indicator.");
+        }
+
+        if (authenticationStatus.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            throw new InvalidDataException("Angel One authentication returned an invalid status indicator.");
+
+        if (authenticationStatus.ValueKind != JsonValueKind.True)
         {
             var code = root.TryGetProperty("errorcode", out var errorCode) ? errorCode.GetString() : null;
             var message = root.TryGetProperty("message", out var messageElement) ? messageElement.GetString() : null;
