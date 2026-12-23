@@ -53,6 +53,10 @@
     <None Remove="PATCH_NOTES.txt" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="BackgroundServices\CandleBuilderWebSocketBackgroundService.cs" />
+  </ItemGroup>
+
 	<ItemGroup>
 		<PackageReference Include="AutoMapper" Version="12.0.1" />
 		<PackageReference Include="AutoMapper.Extensions.Microsoft.DependencyInjection" Version="12.0.1" />

@@ -33,11 +33,11 @@
 
         private readonly TradeCloseHistoryStore _tradeCloseStore;
 
-        private readonly IAngelWebSocketClient _webSocket;
+        private readonly IMarketDataWebSocketClient _webSocket;
 
         private readonly MarketQuotePublisher _quotePublisher;
 
-        private readonly MarketCandleBuilder _candleBuilder;
+        private readonly CandleBuilderApiClient _candleBuilder;
 
         protected readonly IBrokerageCalculatorService _brokerage;
 
@@ -78,9 +78,9 @@
         RawMarketDataArchiveService rawMarketData,
         IBrokerageCalculatorService brokerage,
         TradeCloseHistoryStore tradeCloseStore,
-        IAngelWebSocketClient webSocket,
+        IMarketDataWebSocketClient webSocket,
         MarketQuotePublisher quotePublisher,
-        MarketCandleBuilder candleBuilder
+        CandleBuilderApiClient candleBuilder
         )
         {
             _logger = logger;
@@ -435,9 +435,9 @@
                             catch (Exception ex)
                             {
                                 _logger.LogWarning(ex,
-                                    "RSI key-zone entry evaluation failed with local candles. Symbol={Symbol}, Token={Token}",
+                                    "RSI key-zone entry evaluation failed because Candle Builder candles were unavailable. Symbol={Symbol}, Token={Token}",
                                     quote.TradingSymbol, quote.SymbolToken);
-                                entryReason = $"EMA+VWAP={emaVwapReason}; RsiKeyZoneLocalCandlesUnavailable";
+                                entryReason = $"EMA+VWAP={emaVwapReason}; RsiKeyZoneCandleBuilderUnavailable";
                             }
                         }
 

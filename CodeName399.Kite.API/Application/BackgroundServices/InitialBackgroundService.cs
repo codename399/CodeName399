@@ -16,7 +16,7 @@
         private readonly TradingSettingsProvider _settings;
         private readonly IMarketHoursService _marketHours;
         private readonly MarketQuotePublisher _quotePublisher;
-        private readonly IAngelWebSocketClient _webSocket;
+        private readonly IMarketDataWebSocketClient _webSocket;
         private List<Instrument>? _candidateInstruments;
         private bool _candidateUniverseInitialized;
 
@@ -28,7 +28,7 @@
             TradingSettingsProvider settings,
             IMarketHoursService marketHours,
             MarketQuotePublisher quotePublisher,
-            IAngelWebSocketClient webSocket)
+            IMarketDataWebSocketClient webSocket)
         {
             _logger = logger;
             _commonService = commonService;

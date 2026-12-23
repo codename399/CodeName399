@@ -18,7 +18,7 @@ namespace CodeName399.Kite.API.Application.BackgroundServices
         private readonly IMarketHoursService _marketHours;
         private readonly MarketClock _marketClock;
         private readonly IServiceScopeFactory _scopeFactory;
-        private readonly IAngelWebSocketClient _webSocket;
+        private readonly IMarketDataWebSocketClient _webSocket;
         private static readonly TimeZoneInfo IndianTimeZone = TimeZoneInfo.FindSystemTimeZoneById(
             OperatingSystem.IsWindows() ? "India Standard Time" : "Asia/Kolkata");
         private readonly ConcurrentDictionary<string, SemaphoreSlim> _tickLocks = new(StringComparer.OrdinalIgnoreCase);
@@ -45,7 +45,7 @@ namespace CodeName399.Kite.API.Application.BackgroundServices
             IMarketHoursService marketHours,
             MarketClock marketClock,
             IServiceScopeFactory scopeFactory,
-            IAngelWebSocketClient webSocket)
+            IMarketDataWebSocketClient webSocket)
         {
             _logger = logger;
             _commonService = commonService;

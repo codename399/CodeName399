@@ -5,7 +5,6 @@
         public const string ConfigurationPrefix = "CODENAME399_";
         public const string AngelPublicIp = "ANGEL_PUBLIC_IP";
         public const string AngelRegisteredStaticIp = "ANGEL_REGISTERED_STATIC_IP";
-        public const string CandleStoragePath = "CODENAME399_CANDLE_STORAGE_PATH";
         public const string RawMarketDataPath = "CODENAME399_RAW_MARKET_DATA_PATH";
         public const string SmtpHost = "CODENAME399_SMTP_HOST";
         public const string SmtpUser = "CODENAME399_SMTP_USER";

@@ -58,8 +58,8 @@ namespace CodeName399.Extensions
             services.AddSingleton<IAngelOneService, AngelOneService>();
             services.AddSingleton<RawMarketDataArchiveService>();
             services.AddSingleton<TradingSettingsProvider>();
-            services.AddSingleton<AngelBinaryParser>();
-            services.AddSingleton<IAngelWebSocketClient, AngelWebSocketClient>();
+            services.AddSingleton<CandleBuilderMarketDataClient>();
+            services.AddSingleton<IMarketDataWebSocketClient>(sp => sp.GetRequiredService<CandleBuilderMarketDataClient>());
             services.AddSingleton<IMarketHoursService, MarketHoursService>();
             services.AddSingleton<IBrokerageCalculatorService, BrokerageCalculatorService>();
             services.AddSingleton<OrderStatusCache>();
@@ -69,8 +69,7 @@ namespace CodeName399.Extensions
             services.AddSingleton<PaperPortfolioService>();
             services.AddSingleton<CommonService>();
             services.AddSingleton<MarketQuotePublisher>();
-            services.AddSingleton<CandleFileStoreService>();
-            services.AddSingleton<MarketCandleBuilder>();
+            services.AddSingleton<CandleBuilderApiClient>();
         }
 
         public static void AddScopedServiceDependencies(this IServiceCollection services)
@@ -91,8 +90,8 @@ namespace CodeName399.Extensions
             services.AddSignalR();
             //services.AddHostedService<RawMarketDataArchiveHostedService>();
             services.AddHostedService<MarketQuotePublisher>(sp => sp.GetRequiredService<MarketQuotePublisher>());
-            services.AddHostedService<MarketCandleBuilder>(sp => sp.GetRequiredService<MarketCandleBuilder>());
-            services.AddHostedService<AngelWebSocketBackgroundService>();
+            services.AddHostedService<CandleBuilderMarketDataClient>(sp => sp.GetRequiredService<CandleBuilderMarketDataClient>());
+            services.AddHostedService<CandleBuilderWebSocketBackgroundService>();
             services.AddHostedService<OrderWebSocketBackgroundService>();
             services.AddHostedService<InitialBackgroundService>();
             services.AddHostedService<ExitBackgroundService>();
@@ -123,6 +122,15 @@ namespace CodeName399.Extensions
             services.Configure<KiteDatabaseSetting>(
                 builder.Configuration.GetSection(BaseConstant.MongoDatabaseSetting)
             );
+            var candleBuilderBaseUrl = builder.Configuration["CandleBuilderApi:BaseUrl"]
+                ?? "http://127.0.0.1:5025/";
+            services.AddHttpClient(CandleBuilderApiClient.HttpClientName, client =>
+            {
+                client.BaseAddress = new Uri(candleBuilderBaseUrl.EndsWith('/')
+                    ? candleBuilderBaseUrl
+                    : candleBuilderBaseUrl + "/");
+                client.Timeout = TimeSpan.FromSeconds(10);
+            });
         }
 
         public static void AddAuthorizationPolicies(this IServiceCollection services)

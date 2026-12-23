@@ -1,22 +1,29 @@
-using CodeName399.Kite.API.Models;
 using System.Buffers.Binary;
 using System.Text;
+using CodeName399.CandleBuilder.API.Domain;
 
-namespace CodeName399.Kite.API.Services;
+namespace CodeName399.CandleBuilder.API.Services;
 
-public class AngelBinaryParser
+public sealed class AngelBinaryParser
 {
+    private readonly ILogger<AngelBinaryParser> _logger;
+
+    public AngelBinaryParser(ILogger<AngelBinaryParser> logger)
+    {
+        _logger = logger;
+    }
+
     public MarketTick? Parse(ReadOnlySpan<byte> packet)
     {
+        if (packet.Length < 51)
+            return null;
+
+        var mode = packet[0];
+        if (mode == 0)
+            return null;
+
         try
         {
-            if (packet.Length < 51)
-                return null;
-
-            byte mode = packet[0];
-            if (mode == 0)
-                return null;
-
             var tick = new MarketTick
             {
                 MarketDataMode = mode,
@@ -40,8 +47,9 @@ public class AngelBinaryParser
 
             return tick;
         }
-        catch
+        catch (ArgumentOutOfRangeException ex)
         {
+            _logger.LogWarning(ex, "Ignoring malformed Angel One market-data packet. Length={Length}", packet.Length);
             return null;
         }
     }
@@ -63,31 +71,26 @@ public class AngelBinaryParser
         tick.Close = ReadInt64(packet, 115) / 100m;
         tick.PreviousClose = tick.Close;
 
-        // SNAP_QUOTE carries five buy and five sell levels starting at byte 147.
         if (packet.Length >= 347)
             ParseFiveLevelDepth(packet, tick, 147, 10);
     }
 
     private static void ParseDepth(ReadOnlySpan<byte> packet, MarketTick tick)
     {
-        // Preserve the broker's depth packet in structured form where the standard
-        // 20-byte depth records are present. We keep the first five levels on each
-        // side because those are sufficient for the market-data/research model.
         if (packet.Length > 43)
             ParseFiveLevelDepth(packet, tick, 43, Math.Min(20, (packet.Length - 43) / 20));
     }
 
     private static void ParseFiveLevelDepth(ReadOnlySpan<byte> packet, MarketTick tick, int start, int count)
     {
-        for (var i = 0; i < count && start + ((i + 1) * 20) <= packet.Length; i++)
+        for (var index = 0; index < count && start + ((index + 1) * 20) <= packet.Length; index++)
         {
-            var offset = start + (i * 20);
+            var offset = start + (index * 20);
             var flag = BinaryPrimitives.ReadUInt16LittleEndian(packet.Slice(offset, 2));
             var quantity = ReadInt64(packet, offset + 2);
             var price = ReadInt64(packet, offset + 10) / 100m;
             var orderCount = BinaryPrimitives.ReadUInt16LittleEndian(packet.Slice(offset + 18, 2));
-
-            if (price <= 0 || quantity < 0)
+            if (price <= 0m || quantity < 0)
                 continue;
 
             var level = new MarketDepthLevel
@@ -96,31 +99,26 @@ public class AngelBinaryParser
                 Quantity = quantity,
                 OrderCount = orderCount
             };
-
-            // SmartAPI SNAP_QUOTE best-five payloads are returned with the
-            // buy/sell lists swapped at the packet level. The official SDK
-            // compensates for this before exposing best_5_buy_data/sell_data.
-            // Keep MarketTick semantics conventional: Bid = buy, Ask = sell.
             if (flag == 0)
             {
-                if (tick.AskDepth.Count < 5) tick.AskDepth.Add(level);
+                if (tick.AskDepth.Count < 5)
+                    tick.AskDepth.Add(level);
             }
-            else
+            else if (tick.BidDepth.Count < 5)
             {
-                if (tick.BidDepth.Count < 5) tick.BidDepth.Add(level);
+                tick.BidDepth.Add(level);
             }
         }
 
-        if (tick.BidDepth.Count > 0) tick.Bid = tick.BidDepth.Max(x => x.Price);
-        if (tick.AskDepth.Count > 0) tick.Ask = tick.AskDepth.Min(x => x.Price);
+        if (tick.BidDepth.Count > 0)
+            tick.Bid = tick.BidDepth.Max(level => level.Price);
+        if (tick.AskDepth.Count > 0)
+            tick.Ask = tick.AskDepth.Min(level => level.Price);
     }
 
-    private static long ReadInt64(ReadOnlySpan<byte> packet, int offset)
-        => packet.Length < offset + 8 ? 0 : BinaryPrimitives.ReadInt64LittleEndian(packet.Slice(offset, 8));
+    private static long ReadInt64(ReadOnlySpan<byte> packet, int offset) =>
+        packet.Length < offset + 8 ? 0 : BinaryPrimitives.ReadInt64LittleEndian(packet.Slice(offset, 8));
 
-    private static string ReadToken(ReadOnlySpan<byte> packet)
-    {
-        if (packet.Length < 27) return string.Empty;
-        return Encoding.ASCII.GetString(packet.Slice(2, 25)).TrimEnd('\0').Trim();
-    }
+    private static string ReadToken(ReadOnlySpan<byte> packet) =>
+        packet.Length < 27 ? string.Empty : Encoding.ASCII.GetString(packet.Slice(2, 25)).TrimEnd('\0').Trim();
 }

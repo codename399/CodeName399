@@ -7,11 +7,11 @@ using System.Collections.Concurrent;
 namespace CodeName399.Kite.API.Application.Services;
 
 /// <summary>
-/// Maintains the latest quote snapshot and forwards broker ticks to connected clients.
+/// Maintains the latest quote snapshot and publishes Candle Builder ticks to connected clients.
 /// </summary>
 public sealed class MarketQuotePublisher : BackgroundService
 {
-    private readonly IAngelWebSocketClient _webSocket;
+    private readonly IMarketDataWebSocketClient _webSocket;
     private readonly IHubContext<MarketHub> _hub;
     private readonly ILogger<MarketQuotePublisher> _logger;
     private readonly SemaphoreSlim _publishGate = new(1, 1);
@@ -19,7 +19,7 @@ public sealed class MarketQuotePublisher : BackgroundService
         new(StringComparer.OrdinalIgnoreCase);
 
     public MarketQuotePublisher(
-        IAngelWebSocketClient webSocket,
+        IMarketDataWebSocketClient webSocket,
         IHubContext<MarketHub> hub,
         ILogger<MarketQuotePublisher> logger)
     {
