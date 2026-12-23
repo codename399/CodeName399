@@ -1,6 +1,5 @@
-using System.Net.WebSockets;
-using System.Text.Json;
 using CodeName399.CandleBuilder.API.Domain;
+using CodeName399.CandleBuilder.API.Hubs;
 using CodeName399.CandleBuilder.API.Services;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -21,12 +20,12 @@ builder.Services.AddSingleton<MarketCandleBuilder>();
 builder.Services.AddSingleton<AngelMarketDataWebSocketClient>();
 builder.Services.AddSingleton<MarketTickBroadcaster>();
 builder.Services.AddSingleton<MarketTickProcessor>();
+builder.Services.AddSignalR();
+builder.Services.AddHostedService<MarketCandlePublisher>();
 builder.Services.AddHostedService<MarketTickProcessor>(provider => provider.GetRequiredService<MarketTickProcessor>());
 builder.Services.AddHostedService<AngelMarketDataWebSocketClient>(provider => provider.GetRequiredService<AngelMarketDataWebSocketClient>());
 
 var app = builder.Build();
-app.UseWebSockets();
-var tickJsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web);
 
 app.MapPost("/api/marketdata/subscriptions/subscribe", async (
     MarketDataSubscriptionCommand? command,
@@ -89,38 +88,6 @@ app.MapGet("/api/candles/{symbolToken}/aggregated", async (
     return Results.Ok(candles);
 });
 
-app.Map("/ws/market", async context =>
-{
-    if (!context.WebSockets.IsWebSocketRequest)
-    {
-        context.Response.StatusCode = StatusCodes.Status400BadRequest;
-        return;
-    }
-
-    var broadcaster = context.RequestServices.GetRequiredService<MarketTickBroadcaster>();
-    var client = broadcaster.Subscribe();
-    WebSocket? socket = null;
-    try
-    {
-        socket = await context.WebSockets.AcceptWebSocketAsync();
-        await foreach (var tick in client.Reader.ReadAllAsync(context.RequestAborted))
-        {
-            var payload = JsonSerializer.SerializeToUtf8Bytes(tick, tickJsonOptions);
-            await socket.SendAsync(payload, WebSocketMessageType.Text, true, context.RequestAborted);
-        }
-    }
-    catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
-    {
-    }
-    catch (WebSocketException ex)
-    {
-        app.Logger.LogDebug(ex, "Candle Builder market-data client disconnected.");
-    }
-    finally
-    {
-        broadcaster.Unsubscribe(client.Id);
-        socket?.Dispose();
-    }
-});
+app.MapHub<MarketDataHub>("/hubs/marketdata");
 
 app.Run();

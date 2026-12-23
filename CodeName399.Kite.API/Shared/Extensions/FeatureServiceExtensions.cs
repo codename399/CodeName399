@@ -122,15 +122,6 @@ namespace CodeName399.Extensions
             services.Configure<KiteDatabaseSetting>(
                 builder.Configuration.GetSection(BaseConstant.MongoDatabaseSetting)
             );
-            var candleBuilderBaseUrl = builder.Configuration["CandleBuilderApi:BaseUrl"]
-                ?? "http://127.0.0.1:5005/";
-            services.AddHttpClient(CandleBuilderApiClient.HttpClientName, client =>
-            {
-                client.BaseAddress = new Uri(candleBuilderBaseUrl.EndsWith('/')
-                    ? candleBuilderBaseUrl
-                    : candleBuilderBaseUrl + "/");
-                client.Timeout = TimeSpan.FromSeconds(10);
-            });
         }
 
         public static void AddAuthorizationPolicies(this IServiceCollection services)

@@ -36,7 +36,7 @@ public sealed class MarketTickProcessor : BackgroundService
             await foreach (var tick in _ticks.Reader.ReadAllAsync(stoppingToken))
             {
                 await _candleBuilder.ProcessTickAsync(tick, stoppingToken);
-                _broadcaster.Publish(tick);
+                await _broadcaster.PublishTickAsync(tick, stoppingToken);
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

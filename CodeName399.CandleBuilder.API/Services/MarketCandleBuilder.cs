@@ -7,6 +7,7 @@ public sealed class MarketCandleBuilder
 {
     private const int MaximumCandlesPerInstrument = 500;
     private const string OneMinuteInterval = "ONE_MINUTE";
+    private static readonly TimeSpan CandleCloseGracePeriod = TimeSpan.FromSeconds(2);
     private static readonly TimeZoneInfo IndianTimeZone = TimeZoneInfo.FindSystemTimeZoneById(
         OperatingSystem.IsWindows() ? "India Standard Time" : "Asia/Kolkata");
 
@@ -29,13 +30,19 @@ public sealed class MarketCandleBuilder
         if (string.IsNullOrWhiteSpace(symbolToken))
             return [];
 
+        var marketCloseTime = ToMarketTime(candleCloseTime);
+        var closeTimeUtc = TimeZoneInfo.ConvertTimeToUtc(marketCloseTime, IndianTimeZone);
+        var remainingGrace = closeTimeUtc + CandleCloseGracePeriod - DateTime.UtcNow;
+        if (remainingGrace > TimeSpan.Zero)
+            await Task.Delay(remainingGrace, cancellationToken);
+
         var instrument = _instruments.GetOrAdd(symbolToken, _ => new InstrumentCandles());
         await instrument.Gate.WaitAsync(cancellationToken);
         try
         {
             await EnsureLoadedAsync(symbolToken, instrument, cancellationToken);
             var candles = instrument.ByMinute
-                .Where(pair => pair.Key.AddMinutes(1) <= candleCloseTime)
+                .Where(pair => pair.Key.AddMinutes(1) <= marketCloseTime)
                 .Select(pair => Copy(pair.Value))
                 .ToList();
             if (candles.Count > 0)
@@ -54,7 +61,8 @@ public sealed class MarketCandleBuilder
         TimeSpan interval,
         CancellationToken cancellationToken = default)
     {
-        var minuteCandles = await GetCompletedCandlesAsync(symbolToken, candleCloseTime, cancellationToken);
+        var marketCloseTime = ToMarketTime(candleCloseTime);
+        var minuteCandles = await GetCompletedCandlesAsync(symbolToken, marketCloseTime, cancellationToken);
         if (minuteCandles.Count == 0)
             return [];
         if (interval == TimeSpan.FromMinutes(1))
@@ -68,7 +76,7 @@ public sealed class MarketCandleBuilder
             {
                 var ordered = group.OrderBy(candle => candle.Timestamp).ToList();
                 var bucketEnd = GetBucketStart(ordered[^1].Timestamp, interval).Add(interval);
-                if (bucketEnd > candleCloseTime)
+                if (bucketEnd > marketCloseTime)
                     return null;
 
                 return new Candle
@@ -85,6 +93,44 @@ public sealed class MarketCandleBuilder
             .Select(candle => candle!)
             .OrderBy(candle => candle.Timestamp)
             .ToList();
+    }
+
+    public async Task<List<CompletedMarketCandle>> GetNewlyCompletedCandlesAsync(
+        DateTime utcNow,
+        CancellationToken cancellationToken = default)
+    {
+        var marketTime = TimeZoneInfo.ConvertTimeFromUtc(
+            DateTime.SpecifyKind(utcNow, DateTimeKind.Utc),
+            IndianTimeZone);
+        var completedThrough = marketTime - CandleCloseGracePeriod;
+        var completed = new List<CompletedMarketCandle>();
+
+        foreach (var (symbolToken, instrument) in _instruments)
+        {
+            await instrument.Gate.WaitAsync(cancellationToken);
+            try
+            {
+                await EnsureLoadedAsync(symbolToken, instrument, cancellationToken);
+                var newlyCompleted = instrument.ByMinute
+                    .Where(pair => pair.Key.AddMinutes(1) <= completedThrough
+                        && pair.Key > instrument.LastPublishedMinute)
+                    .Select(pair => Copy(pair.Value))
+                    .ToList();
+
+                if (newlyCompleted.Count == 0)
+                    continue;
+
+                await _candleStore.SaveAsync(symbolToken, OneMinuteInterval, newlyCompleted, cancellationToken);
+                instrument.LastPublishedMinute = newlyCompleted[^1].Timestamp;
+                completed.AddRange(newlyCompleted.Select(candle => new CompletedMarketCandle(symbolToken, candle)));
+            }
+            finally
+            {
+                instrument.Gate.Release();
+            }
+        }
+
+        return completed;
     }
 
     public async Task ProcessTickAsync(MarketTick tick, CancellationToken cancellationToken = default)
@@ -116,11 +162,19 @@ public sealed class MarketCandleBuilder
 
             if (minute < instrument.LatestMinute)
             {
-                _logger.LogDebug(
-                    "Ignoring out-of-order market tick. Token={Token} TickMinute={TickMinute} LatestMinute={LatestMinute}",
-                    tick.SymbolToken,
-                    minute,
-                    instrument.LatestMinute);
+                if (minute <= instrument.LastPublishedMinute
+                    || !instrument.ByMinute.TryGetValue(minute, out var lateCandle))
+                {
+                    _logger.LogDebug(
+                        "Ignoring finalized or unavailable out-of-order market tick. Token={Token} TickMinute={TickMinute} LatestMinute={LatestMinute} LastPublishedMinute={LastPublishedMinute}",
+                        tick.SymbolToken,
+                        minute,
+                        instrument.LatestMinute,
+                        instrument.LastPublishedMinute);
+                    return;
+                }
+
+                UpdateLateTick(instrument, minute, lateCandle, tick, exchangeTimeUtc);
                 return;
             }
 
@@ -145,11 +199,20 @@ public sealed class MarketCandleBuilder
                     Close = tick.Ltp,
                     Volume = tick.DayVolume - instrument.MinuteVolumeBaseline
                 });
+                instrument.MinuteTickTimes[minute] = (exchangeTimeUtc, exchangeTimeUtc);
+                instrument.MinuteVolumeBaselines[minute] = instrument.MinuteVolumeBaseline;
+                instrument.MinutePreviousDayVolumes[minute] = tick.DayVolume;
 
                 instrument.PreviousDayVolume = tick.DayVolume;
                 instrument.HasPreviousDayVolume = true;
                 while (instrument.ByMinute.Count > MaximumCandlesPerInstrument)
-                    instrument.ByMinute.Remove(instrument.ByMinute.Keys.First());
+                {
+                    var oldestMinute = instrument.ByMinute.Keys.First();
+                    instrument.ByMinute.Remove(oldestMinute);
+                    instrument.MinuteTickTimes.Remove(oldestMinute);
+                    instrument.MinuteVolumeBaselines.Remove(oldestMinute);
+                    instrument.MinutePreviousDayVolumes.Remove(oldestMinute);
+                }
 
                 var closedCandles = instrument.ByMinute
                     .Where(pair => pair.Key.AddMinutes(1) <= minute)
@@ -181,16 +244,61 @@ public sealed class MarketCandleBuilder
             }
 
             instrument.PreviousDayVolume = tick.DayVolume;
-            if (exchangeTimeUtc >= instrument.LatestTickTimeUtc)
+            instrument.MinuteVolumeBaselines[minute] = instrument.MinuteVolumeBaseline;
+            instrument.MinutePreviousDayVolumes[minute] = tick.DayVolume;
+            var tickTimes = instrument.MinuteTickTimes.GetValueOrDefault(minute, (exchangeTimeUtc, exchangeTimeUtc));
+            if (exchangeTimeUtc < tickTimes.Item1)
             {
+                tickTimes.Item1 = exchangeTimeUtc;
+                candle.Open = tick.Ltp;
+                instrument.EarliestTickTimeUtc = exchangeTimeUtc;
+            }
+            if (exchangeTimeUtc >= tickTimes.Item2)
+            {
+                tickTimes.Item2 = exchangeTimeUtc;
                 candle.Close = tick.Ltp;
                 instrument.LatestTickTimeUtc = exchangeTimeUtc;
             }
+            instrument.MinuteTickTimes[minute] = tickTimes;
         }
         finally
         {
             instrument.Gate.Release();
         }
+    }
+
+    private static void UpdateLateTick(
+        InstrumentCandles instrument,
+        DateTime minute,
+        Candle candle,
+        MarketTick tick,
+        DateTime exchangeTimeUtc)
+    {
+        candle.High = Math.Max(candle.High, tick.Ltp);
+        candle.Low = Math.Min(candle.Low, tick.Ltp);
+        var tickTimes = instrument.MinuteTickTimes.GetValueOrDefault(minute, (exchangeTimeUtc, exchangeTimeUtc));
+        if (exchangeTimeUtc < tickTimes.Item1)
+        {
+            tickTimes.Item1 = exchangeTimeUtc;
+            candle.Open = tick.Ltp;
+        }
+        if (exchangeTimeUtc >= tickTimes.Item2)
+        {
+            tickTimes.Item2 = exchangeTimeUtc;
+            candle.Close = tick.Ltp;
+            if (instrument.MinuteVolumeBaselines.TryGetValue(minute, out var baseline))
+            {
+                var previousDayVolume = instrument.MinutePreviousDayVolumes.GetValueOrDefault(minute, tick.DayVolume);
+                if (tick.DayVolume < previousDayVolume)
+                {
+                    baseline = 0;
+                    instrument.MinuteVolumeBaselines[minute] = baseline;
+                }
+                candle.Volume = tick.DayVolume >= baseline ? tick.DayVolume - baseline : 0m;
+                instrument.MinutePreviousDayVolumes[minute] = tick.DayVolume;
+            }
+        }
+        instrument.MinuteTickTimes[minute] = tickTimes;
     }
 
     private async Task EnsureLoadedAsync(
@@ -205,9 +313,16 @@ public sealed class MarketCandleBuilder
         foreach (var candle in storedCandles)
             instrument.ByMinute.TryAdd(candle.Timestamp, Copy(candle));
         if (instrument.ByMinute.Count > 0)
+        {
             instrument.LatestMinute = instrument.ByMinute.Keys.Max();
+            instrument.LastPublishedMinute = instrument.LatestMinute;
+        }
         instrument.Loaded = true;
     }
+
+    private static DateTime ToMarketTime(DateTime timestamp) => timestamp.Kind == DateTimeKind.Utc
+        ? TimeZoneInfo.ConvertTimeFromUtc(timestamp, IndianTimeZone)
+        : DateTime.SpecifyKind(timestamp, DateTimeKind.Unspecified);
 
     private static DateTime GetBucketStart(DateTime timestamp, TimeSpan interval)
     {
@@ -239,7 +354,11 @@ public sealed class MarketCandleBuilder
     {
         public SemaphoreSlim Gate { get; } = new(1, 1);
         public SortedDictionary<DateTime, Candle> ByMinute { get; } = new();
+        public Dictionary<DateTime, (DateTime, DateTime)> MinuteTickTimes { get; } = new();
+        public Dictionary<DateTime, long> MinuteVolumeBaselines { get; } = new();
+        public Dictionary<DateTime, long> MinutePreviousDayVolumes { get; } = new();
         public DateTime LatestMinute { get; set; }
+        public DateTime LastPublishedMinute { get; set; }
         public DateTime EarliestTickTimeUtc { get; set; }
         public DateTime LatestTickTimeUtc { get; set; }
         public long MinuteVolumeBaseline { get; set; }

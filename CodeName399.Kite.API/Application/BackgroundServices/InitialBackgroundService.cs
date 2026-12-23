@@ -47,14 +47,15 @@
             // Keep the candle schedule anchored to exchange minute boundaries.
             // Recomputing a one-minute delay after a long-running cycle caused
             // alternating candle closes to be skipped (the cycle itself takes
-            // longer than one minute when quote batches are large).
+            // longer than one minute when quote batches are large). Read candles
+            // two seconds after close to allow the Candle Builder to finalize them.
             var nextCandleClose = _commonService.GetNextCandleCloseTime();
 
             while (!stoppingToken.IsCancellationRequested)
             {
                 try
                 {
-                    var delay = _commonService.GetDelayUntilCandleClose(nextCandleClose);
+                    var delay = _commonService.GetDelayUntilCandleClose(nextCandleClose.AddSeconds(2));
                     if (delay > TimeSpan.Zero)
                         await Task.Delay(delay, stoppingToken);
                     if (stoppingToken.IsCancellationRequested)

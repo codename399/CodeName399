@@ -1,47 +1,72 @@
-using System.Net.WebSockets;
-using System.Text.Json;
-using System.Net.Http.Json;
 using CodeName399.Kite.API.Models;
 using CodeName399.Kite.API.Models.Indicator;
-using CodeName399.Kite.API.WebSocket.Interface;
 using CodeName399.Kite.API.Services;
+using CodeName399.Kite.API.WebSocket.Interface;
+using Microsoft.AspNetCore.SignalR.Client;
 
 namespace CodeName399.Kite.API.Application.Services;
 
 public sealed class CandleBuilderMarketDataClient : BackgroundService, IMarketDataWebSocketClient
 {
-    private const int QueueBufferSize = 8192;
-    private readonly IHttpClientFactory _httpClientFactory;
     private readonly RawMarketDataArchiveService _rawMarketData;
     private readonly ILogger<CandleBuilderMarketDataClient> _logger;
-    private readonly Uri _webSocketUri;
+    private readonly HubConnection _connection;
     private readonly SemaphoreSlim _subscriptionGate = new(1, 1);
     private readonly Dictionary<string, HashSet<string>> _desiredSubscriptions = new(StringComparer.OrdinalIgnoreCase);
-    private readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web);
-    private ClientWebSocket? _socket;
+    private readonly object _connectionStateGate = new();
+    private TaskCompletionSource<bool> _connectionReady = NewSignal();
+    private TaskCompletionSource<bool> _closedSignal = NewSignal();
 
     public CandleBuilderMarketDataClient(
-        IHttpClientFactory httpClientFactory,
         IConfiguration configuration,
         RawMarketDataArchiveService rawMarketData,
         ILogger<CandleBuilderMarketDataClient> logger)
     {
-        _httpClientFactory = httpClientFactory;
         _rawMarketData = rawMarketData;
         _logger = logger;
         var baseAddress = new Uri(configuration["CandleBuilderApi:BaseUrl"] ?? "http://127.0.0.1:5005/");
         var builder = new UriBuilder(baseAddress)
         {
-            Scheme = baseAddress.Scheme == Uri.UriSchemeHttps ? "wss" : "ws",
-            Path = "/ws/market",
+            Path = "/hubs/marketdata",
             Query = string.Empty,
             Fragment = string.Empty
         };
-        _webSocketUri = builder.Uri;
+
+        _connection = new HubConnectionBuilder()
+            .WithUrl(builder.Uri)
+            .WithAutomaticReconnect(new[]
+            {
+                TimeSpan.Zero,
+                TimeSpan.FromSeconds(2),
+                TimeSpan.FromSeconds(10),
+                TimeSpan.FromSeconds(30)
+            })
+            .Build();
+        _connection.On<MarketTick>("TickReceived", OnTickReceived);
+        _connection.On<CompletedMarketCandle>("CandleClosed", candle => CandleReceived?.Invoke(this, candle));
+        _connection.Reconnecting += _ =>
+        {
+            MarkDisconnected();
+            return Task.CompletedTask;
+        };
+        _connection.Reconnected += async _ =>
+        {
+            MarkConnected();
+            await RestoreSubscriptionsAsync(CancellationToken.None);
+        };
+        _connection.Closed += ex =>
+        {
+            MarkDisconnected();
+            _closedSignal.TrySetResult(true);
+            if (ex != null)
+                _logger.LogWarning(ex, "Candle Builder SignalR connection closed; reconnecting.");
+            return Task.CompletedTask;
+        };
     }
 
-    public bool IsConnected => Volatile.Read(ref _socket)?.State == WebSocketState.Open;
+    public bool IsConnected => _connection.State == HubConnectionState.Connected;
     public event EventHandler<MarketTick>? TickReceived;
+    public event EventHandler<CompletedMarketCandle>? CandleReceived;
 
     public Task SubscribeAsync(IEnumerable<string> tokens) => SubscribeAsync(tokens, "NSE");
 
@@ -64,7 +89,7 @@ public sealed class CandleBuilderMarketDataClient : BackgroundService, IMarketDa
 
             try
             {
-                await SendSubscriptionCommandAsync("api/marketdata/subscriptions/subscribe", added, exchange, CancellationToken.None);
+                await SendSubscriptionCommandAsync("Subscribe", added, exchange, CancellationToken.None);
             }
             catch
             {
@@ -101,7 +126,7 @@ public sealed class CandleBuilderMarketDataClient : BackgroundService, IMarketDa
 
             try
             {
-                await SendSubscriptionCommandAsync("api/marketdata/subscriptions/unsubscribe", removed, exchange, CancellationToken.None);
+                await SendSubscriptionCommandAsync("Unsubscribe", removed, exchange, CancellationToken.None);
             }
             catch
             {
@@ -160,23 +185,56 @@ public sealed class CandleBuilderMarketDataClient : BackgroundService, IMarketDa
         }
     }
 
+    public async Task<List<Candle>> GetCompletedCandlesAsync(
+        string symbolToken,
+        DateTime candleCloseTime,
+        CancellationToken cancellationToken = default)
+    {
+        await EnsureConnectedAsync(cancellationToken);
+        return await _connection.InvokeAsync<List<Candle>>(
+            "GetCompletedCandles",
+            symbolToken,
+            candleCloseTime,
+            cancellationToken);
+    }
+
+    public async Task<List<Candle>> GetAggregatedCandlesAsync(
+        string symbolToken,
+        DateTime candleCloseTime,
+        TimeSpan interval,
+        CancellationToken cancellationToken = default)
+    {
+        if (interval <= TimeSpan.Zero || interval.TotalMinutes % 1 != 0)
+            throw new ArgumentOutOfRangeException(nameof(interval), "Candle interval must be a positive whole number of minutes.");
+
+        await EnsureConnectedAsync(cancellationToken);
+        return await _connection.InvokeAsync<List<Candle>>(
+            "GetAggregatedCandles",
+            symbolToken,
+            candleCloseTime,
+            checked((int)interval.TotalMinutes),
+            cancellationToken);
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var retryDelay = TimeSpan.FromSeconds(1);
         while (!stoppingToken.IsCancellationRequested)
         {
-            using var socket = new ClientWebSocket();
-            socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
+            TaskCompletionSource<bool> closedSignal;
+            lock (_connectionStateGate)
+            {
+                closedSignal = _closedSignal = NewSignal();
+            }
+
             try
             {
-                await socket.ConnectAsync(_webSocketUri, stoppingToken);
-                Volatile.Write(ref _socket, socket);
+                await _connection.StartAsync(stoppingToken);
+                MarkConnected();
                 await RestoreSubscriptionsAsync(stoppingToken);
-                _logger.LogInformation("Connected to Candle Builder market-data websocket at {WebSocketUri}.", _webSocketUri);
+                _logger.LogInformation("Connected to Candle Builder SignalR hub.");
                 retryDelay = TimeSpan.FromSeconds(1);
-                await ReceiveLoopAsync(socket, stoppingToken);
-                if (!stoppingToken.IsCancellationRequested)
-                    throw new WebSocketException("Candle Builder market-data stream ended.");
+                await closedSignal.Task.WaitAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -184,12 +242,13 @@ public sealed class CandleBuilderMarketDataClient : BackgroundService, IMarketDa
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Candle Builder market-data websocket disconnected; reconnecting.");
+                _logger.LogError(ex, "Candle Builder SignalR connection failed; reconnecting.");
             }
             finally
             {
-                Interlocked.CompareExchange(ref _socket, null, socket);
-                socket.Abort();
+                MarkDisconnected();
+                if (_connection.State != HubConnectionState.Disconnected)
+                    await _connection.StopAsync(CancellationToken.None);
             }
 
             if (stoppingToken.IsCancellationRequested)
@@ -214,7 +273,11 @@ public sealed class CandleBuilderMarketDataClient : BackgroundService, IMarketDa
             var snapshot = _desiredSubscriptions
                 .SelectMany(group => group.Value.Select(token => new MarketSubscription(token, group.Key)))
                 .ToList();
-            await SendSetSubscriptionsAsync(snapshot, cancellationToken);
+            if (snapshot.Count > 0)
+            {
+                await EnsureConnectedAsync(cancellationToken);
+                await _connection.InvokeAsync("SetSubscriptions", snapshot, cancellationToken);
+            }
         }
         finally
         {
@@ -223,64 +286,62 @@ public sealed class CandleBuilderMarketDataClient : BackgroundService, IMarketDa
     }
 
     private async Task SendSubscriptionCommandAsync(
-        string path,
+        string method,
         IReadOnlyCollection<string> tokens,
         string exchange,
         CancellationToken cancellationToken)
     {
-        using var client = _httpClientFactory.CreateClient(CandleBuilderApiClient.HttpClientName);
-        using var response = await client.PostAsJsonAsync(path, new SubscriptionCommand(tokens, exchange), cancellationToken);
-        response.EnsureSuccessStatusCode();
+        await EnsureConnectedAsync(cancellationToken);
+        await _connection.InvokeAsync(method, tokens, exchange, cancellationToken);
     }
 
     private async Task SendSetSubscriptionsAsync(
         IReadOnlyCollection<MarketSubscription> subscriptions,
         CancellationToken cancellationToken)
     {
-        using var client = _httpClientFactory.CreateClient(CandleBuilderApiClient.HttpClientName);
-        using var response = await client.PutAsJsonAsync("api/marketdata/subscriptions", subscriptions, cancellationToken);
-        response.EnsureSuccessStatusCode();
+        await EnsureConnectedAsync(cancellationToken);
+        await _connection.InvokeAsync("SetSubscriptions", subscriptions, cancellationToken);
     }
 
-    private async Task ReceiveLoopAsync(ClientWebSocket socket, CancellationToken cancellationToken)
+    private async Task EnsureConnectedAsync(CancellationToken cancellationToken)
     {
-        var buffer = new byte[QueueBufferSize];
-        while (!cancellationToken.IsCancellationRequested)
+        while (_connection.State != HubConnectionState.Connected)
         {
-            using var frame = new MemoryStream();
-            WebSocketReceiveResult result;
-            do
-            {
-                result = await socket.ReceiveAsync(buffer, cancellationToken);
-                if (result.MessageType == WebSocketMessageType.Close)
-                    return;
-                if (result.MessageType != WebSocketMessageType.Text)
-                    throw new WebSocketException("Candle Builder sent a non-text market tick frame.");
-                if (result.Count > 0)
-                    frame.Write(buffer, 0, result.Count);
-            }
-            while (!result.EndOfMessage);
-
-            MarketTick? tick;
-            try
-            {
-                tick = JsonSerializer.Deserialize<MarketTick>(frame.ToArray(), _jsonOptions);
-            }
-            catch (JsonException ex)
-            {
-                _logger.LogError(ex, "Candle Builder sent an invalid market tick message.");
-                continue;
-            }
-
-            if (tick == null)
-            {
-                _logger.LogError("Candle Builder sent an empty market tick message.");
-                continue;
-            }
-
-            _rawMarketData.Record(tick);
-            TickReceived?.Invoke(this, tick);
+            Task waitForConnection;
+            lock (_connectionStateGate)
+                waitForConnection = _connectionReady.Task;
+            await waitForConnection.WaitAsync(cancellationToken);
         }
+    }
+
+    private void MarkConnected()
+    {
+        lock (_connectionStateGate)
+            _connectionReady.TrySetResult(true);
+    }
+
+    private void MarkDisconnected()
+    {
+        lock (_connectionStateGate)
+        {
+            if (_connectionReady.Task.IsCompleted)
+                _connectionReady = NewSignal();
+        }
+    }
+
+    private void OnTickReceived(MarketTick tick)
+    {
+        _rawMarketData.Record(tick);
+        TickReceived?.Invoke(this, tick);
+    }
+
+    private static TaskCompletionSource<bool> NewSignal() =>
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public override void Dispose()
+    {
+        _connection.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        base.Dispose();
     }
 
     private static List<string> Normalize(IEnumerable<string> tokens) => tokens
@@ -288,6 +349,5 @@ public sealed class CandleBuilderMarketDataClient : BackgroundService, IMarketDa
         .Select(token => token.Trim())
         .Distinct(StringComparer.OrdinalIgnoreCase)
         .ToList();
-
-    private sealed record SubscriptionCommand(IReadOnlyCollection<string> Tokens, string Exchange);
 }
+

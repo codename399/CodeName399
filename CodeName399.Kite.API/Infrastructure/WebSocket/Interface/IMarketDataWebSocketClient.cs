@@ -6,6 +6,7 @@ public interface IMarketDataWebSocketClient
 {
     bool IsConnected { get; }
     event EventHandler<MarketTick>? TickReceived;
+    event EventHandler<CompletedMarketCandle>? CandleReceived;
     Task SubscribeAsync(IEnumerable<string> tokens);
     Task SubscribeAsync(IEnumerable<string> tokens, string exchange);
     Task UnsubscribeAsync(IEnumerable<string> tokens);
