@@ -123,7 +123,7 @@ namespace CodeName399.Extensions
                 builder.Configuration.GetSection(BaseConstant.MongoDatabaseSetting)
             );
             var candleBuilderBaseUrl = builder.Configuration["CandleBuilderApi:BaseUrl"]
-                ?? "http://127.0.0.1:5025/";
+                ?? "http://127.0.0.1:5005/";
             services.AddHttpClient(CandleBuilderApiClient.HttpClientName, client =>
             {
                 client.BaseAddress = new Uri(candleBuilderBaseUrl.EndsWith('/')

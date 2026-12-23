@@ -5,7 +5,8 @@ using CodeName399.CandleBuilder.API.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Configuration.AddEnvironmentVariables("CODENAME399_");
-builder.WebHost.UseUrls(builder.Configuration["CandleBuilderApi:ListenUrl"] ?? "http://127.0.0.1:5025");
+builder.WebHost.UseUrls(builder.Configuration["CandleBuilderApi:ListenUrl"] ?? "http://127.0.0.1:5005");
+builder.Host.UseWindowsService();
 builder.Services.Configure<AngelOneConfiguration>(builder.Configuration.GetSection("AngelOne"));
 builder.Services.Configure<MarketDataWebSocketSettings>(builder.Configuration.GetSection("MarketDataWebSocket"));
 builder.Services.AddHttpClient("AngelOneAuthentication", client =>

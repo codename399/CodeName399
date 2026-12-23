@@ -29,7 +29,7 @@ public sealed class CandleBuilderMarketDataClient : BackgroundService, IMarketDa
         _httpClientFactory = httpClientFactory;
         _rawMarketData = rawMarketData;
         _logger = logger;
-        var baseAddress = new Uri(configuration["CandleBuilderApi:BaseUrl"] ?? "http://127.0.0.1:5025/");
+        var baseAddress = new Uri(configuration["CandleBuilderApi:BaseUrl"] ?? "http://127.0.0.1:5005/");
         var builder = new UriBuilder(baseAddress)
         {
             Scheme = baseAddress.Scheme == Uri.UriSchemeHttps ? "wss" : "ws",
