@@ -258,7 +258,10 @@
             quote.Ema21 = Math.Round(EmaCalculator.Calculate(completedCandles.Select(c => c.Close).ToList(), 21), 6, MidpointRounding.AwayFromZero);
             quote.PreviousCandleEma9 = Math.Round(EmaCalculator.Calculate(previousCandles.Select(c => c.Close).ToList(), 9), 6, MidpointRounding.AwayFromZero);
             quote.PreviousCandleEma21 = Math.Round(EmaCalculator.Calculate(previousCandles.Select(c => c.Close).ToList(), 21), 6, MidpointRounding.AwayFromZero);
-            quote.Vwap = Math.Round(EntryStrategyService.CalculateSessionVwap(completedCandles, _settings.Current.MarketOpenTime), 6, MidpointRounding.AwayFromZero);
+            var calculatedVwap = EntryStrategyService.CalculateSessionVwap(completedCandles, _settings.Current.MarketOpenTime);
+            quote.Vwap = quote.AveragePrice > 0m
+                ? Math.Round(quote.AveragePrice, 6, MidpointRounding.AwayFromZero)
+                : Math.Round(calculatedVwap, 6, MidpointRounding.AwayFromZero);
         }
 
         public void ConfigureEntryWatchlist(IEnumerable<MarketQuoteData> quotes, Dictionary<string, List<Candle>> candles)

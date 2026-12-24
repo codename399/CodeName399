@@ -6,11 +6,10 @@ using System.Collections.Concurrent;
 
 namespace CodeName399.Kite.API.Application.Services;
 
-/// <summary>Evaluates the 9 EMA / 21 EMA crossover, pullback and breakout entry route.</summary>
+/// <summary>Evaluates completed-candle EMA 9/21 bullish crossovers near session VWAP.</summary>
 public static class EntryStrategyService
 {
     private const int MinimumCompletedCandles = 22;
-    private static readonly ConcurrentDictionary<string, PullbackSetup> ActivePullbackSetups = new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConcurrentDictionary<string, DateTime> LastEnteredCandle = new(StringComparer.OrdinalIgnoreCase);
 
     public static bool TryGetEntryReason(
@@ -36,9 +35,8 @@ public static class EntryStrategyService
         }
 
         var latest = completed[^1];
-        var closingPrices = completed.Select(c => c.Close).ToList();
         var previousClosingPrices = completed.Take(completed.Count - 1).Select(c => c.Close).ToList();
-
+        var closingPrices = completed.Select(c => c.Close).ToList();
         var ema9Latest = EmaCalculator.Calculate(closingPrices, 9);
         var ema21Latest = EmaCalculator.Calculate(closingPrices, 21);
         var ema9Previous = EmaCalculator.Calculate(previousClosingPrices, 9);
@@ -46,100 +44,93 @@ public static class EntryStrategyService
 
         if (ema9Latest <= 0m || ema21Latest <= 0m || ema9Previous <= 0m || ema21Previous <= 0m)
         {
-            reason = "InvalidEMA9EMA21Values";
+            reason = $"InvalidEMA9EMA21Values Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, EMA9={ema9Latest:F6}, EMA21={ema21Latest:F6}, PreviousEMA9={ema9Previous:F6}, PreviousEMA21={ema21Previous:F6}";
             return false;
         }
 
         var bullishCross = ema9Previous <= ema21Previous && ema9Latest > ema21Latest;
+        if (!bullishCross)
+        {
+            reason = $"WaitingForCompletedCandleBullishEma921Crossover Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, EMA9={ema9Latest:F6}, EMA21={ema21Latest:F6}, PreviousEMA9={ema9Previous:F6}, PreviousEMA21={ema21Previous:F6}";
+            return false;
+        }
+
+        ArgumentNullException.ThrowIfNull(configuration);
+        var vwapSource = "CalculatedTypicalPriceVWAP";
+        var vwap = quote?.AveragePrice > 0m
+            ? quote.AveragePrice
+            : quote?.Vwap > 0m
+                ? quote.Vwap
+                : CalculateSessionVwap(completed, configuration.MarketOpenTime);
+
+        if (quote?.AveragePrice > 0m)
+            vwapSource = "PlatformAveragePrice";
+        else if (quote?.Vwap > 0m)
+            vwapSource = "PlatformVWAP";
+
+        if (vwap <= 0m)
+        {
+            reason = $"RejectedInvalidSessionVWAP Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, EMA9={ema9Latest:F6}, EMA21={ema21Latest:F6}, VWAP={vwap:F6}, VWAPSource={vwapSource}";
+            return false;
+        }
+
+        var signedVwapDistance = latest.Close - vwap;
+        var absoluteVwapDistance = Math.Abs(signedVwapDistance);
+
+        if (!TryGetVwapThreshold(configuration, vwap, out var threshold, out var thresholdDescription))
+        {
+            reason = $"RejectedVwapProximityNotConfigured Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, EMA9={ema9Latest:F6}, EMA21={ema21Latest:F6}, VWAP={vwap:F6}, VWAPSource={vwapSource}, SignedVWAPDistance={signedVwapDistance:F6}, AbsoluteVWAPDistance={absoluteVwapDistance:F6}, ThresholdMode={configuration.EntryVwapProximityMode}, Threshold=NotConfigured";
+            return false;
+        }
+
+        if (absoluteVwapDistance > threshold)
+        {
+            reason = $"RejectedEntryExtendedFromVWAP Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, EMA9={ema9Latest:F6}, EMA21={ema21Latest:F6}, VWAP={vwap:F6}, VWAPSource={vwapSource}, SignedVWAPDistance={signedVwapDistance:F6}, AbsoluteVWAPDistance={absoluteVwapDistance:F6}, {thresholdDescription}, Threshold={threshold:F6}, RejectedExtendedFromVwap=true";
+            return false;
+        }
+
         var symbolKey = quote?.SymbolToken ?? quote?.TradingSymbol ?? "UNKNOWN";
-        if (bullishCross)
-        {
-            ActivePullbackSetups[symbolKey] = new PullbackSetup
-            {
-                CrossoverTimestamp = latest.Timestamp,
-                PullbackHigh = latest.High,
-                PullbackLow = latest.Low,
-                PullbackCandles = 0,
-                Complete = false,
-                LastTimestamp = latest.Timestamp
-            };
-            reason = $"BullishEmaCrossoverStartedPullback Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, EMA9={ema9Latest:F6}, EMA21={ema21Latest:F6}";
-            return false;
-        }
-
-        if (!ActivePullbackSetups.TryGetValue(symbolKey, out var setup))
-        {
-            reason = $"WaitingForBullishEmaCrossover Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, EMA9={ema9Latest:F6}, EMA21={ema21Latest:F6}, PreviousEMA9={ema9Previous:F6}, PreviousEMA21={ema21Previous:F6}";
-            return false;
-        }
-
-        if (latest.Timestamp <= setup.CrossoverTimestamp)
-        {
-            reason = $"WaitingForPostCrossoverCandles Timestamp={latest.Timestamp:O}, CrossoverTimestamp={setup.CrossoverTimestamp:O}";
-            return false;
-        }
-
-        if (ema9Latest <= ema21Latest)
-        {
-            ActivePullbackSetups.TryRemove(symbolKey, out _);
-            reason = $"RejectedPullbackBecauseEMA9CrossedBelowEMA21 Timestamp={latest.Timestamp:O}, EMA9={ema9Latest:F6}, EMA21={ema21Latest:F6}";
-            return false;
-        }
-
-        if (!setup.Complete)
-        {
-            setup.PullbackCandles++;
-            setup.PullbackHigh = Math.Max(setup.PullbackHigh, latest.High);
-            setup.PullbackLow = Math.Min(setup.PullbackLow, latest.Low);
-            setup.LastTimestamp = latest.Timestamp;
-
-            const int maxPullbackCandles = 20;
-            if (setup.PullbackCandles >= 2)
-                setup.Complete = true;
-
-            if (setup.PullbackCandles >= maxPullbackCandles)
-            {
-                ActivePullbackSetups.TryRemove(symbolKey, out _);
-                reason = $"RejectedPullbackExpired Timestamp={latest.Timestamp:O}, PullbackCandles={setup.PullbackCandles}, MaxPullbackCandles={maxPullbackCandles}";
-                return false;
-            }
-
-            if (!setup.Complete)
-            {
-                reason = $"PullbackForming Timestamp={latest.Timestamp:O}, PullbackCandles={setup.PullbackCandles}, PullbackHigh={setup.PullbackHigh:F6}, PullbackLow={setup.PullbackLow:F6}";
-                return false;
-            }
-        }
-
-        if (setup.Complete && latest.Low < setup.PullbackLow)
-        {
-            ActivePullbackSetups.TryRemove(symbolKey, out _);
-            reason = $"RejectedPriceBelowPullbackLow Timestamp={latest.Timestamp:O}, CandleLow={latest.Low:F6}, PullbackLow={setup.PullbackLow:F6}";
-            return false;
-        }
-
-        if (latest.Close <= setup.PullbackHigh)
-        {
-            reason = $"WaitingForCompletedCandleCloseAbovePullbackHigh Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, PullbackHigh={setup.PullbackHigh:F6}, EMA9={ema9Latest:F6}, EMA21={ema21Latest:F6}";
-            return false;
-        }
-
-        if (latest.Close <= ema21Latest)
-        {
-            reason = $"RejectedBreakoutBelowEMA21 Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, EMA21={ema21Latest:F6}";
-            return false;
-        }
-
         entryPrice = quote?.Ask > 0m ? quote.Ask : latest.Close;
         if (!TryMarkEntryForCandle(symbolKey, latest.Timestamp))
         {
-            reason = $"DuplicateEntryForCandle Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, EMA9={ema9Latest:F6}, EMA21={ema21Latest:F6}";
+            reason = $"DuplicateEntryForCandle Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, EMA9={ema9Latest:F6}, EMA21={ema21Latest:F6}, VWAP={vwap:F6}, VWAPSource={vwapSource}, SignedVWAPDistance={signedVwapDistance:F6}, AbsoluteVWAPDistance={absoluteVwapDistance:F6}, {thresholdDescription}, Threshold={threshold:F6}";
             return false;
         }
 
-        ActivePullbackSetups.TryRemove(symbolKey, out _);
-        reason = $"Ema921PullbackBreakoutLong Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, PullbackHigh={setup.PullbackHigh:F6}, PullbackLow={setup.PullbackLow:F6}, EntryPrice={entryPrice:F6}, EMA9={ema9Latest:F6}, EMA21={ema21Latest:F6}";
+        reason = $"EMA921VWAPProximityLong Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, EMA9={ema9Latest:F6}, EMA21={ema21Latest:F6}, VWAP={vwap:F6}, VWAPSource={vwapSource}, SignedVWAPDistance={signedVwapDistance:F6}, AbsoluteVWAPDistance={absoluteVwapDistance:F6}, {thresholdDescription}, Threshold={threshold:F6}, EntryPrice={entryPrice:F6}";
         return true;
+    }
+
+    private static bool TryGetVwapThreshold(
+        TradingConfiguration configuration,
+        decimal vwap,
+        out decimal threshold,
+        out string thresholdDescription)
+    {
+        threshold = 0m;
+        thresholdDescription = "ThresholdMode=NotConfigured";
+
+        if (configuration.EntryVwapProximityMode == VwapProximityMode.ABSOLUTE)
+        {
+            if (configuration.EntryVwapAbsoluteThreshold is not { } absoluteThreshold || absoluteThreshold <= 0m)
+                return false;
+
+            threshold = absoluteThreshold;
+            thresholdDescription = "ThresholdMode=ABSOLUTE";
+            return true;
+        }
+
+        if (configuration.EntryVwapProximityMode == VwapProximityMode.PERCENTAGE)
+        {
+            if (configuration.EntryVwapPercentThreshold is not { } percentThreshold || percentThreshold <= 0m || percentThreshold >= 100m || vwap <= 0m)
+                return false;
+
+            threshold = Math.Abs(vwap) * percentThreshold / 100m;
+            thresholdDescription = $"ThresholdMode=PERCENTAGE, PercentThreshold={percentThreshold:F6}";
+            return true;
+        }
+
+        return false;
     }
 
     public static bool TryGetRsiKeyZoneEntryReason(
@@ -292,13 +283,4 @@ public static class EntryStrategyService
         return volume > 0m ? notional / volume : 0m;
     }
 
-    private sealed class PullbackSetup
-    {
-        public DateTime CrossoverTimestamp { get; init; }
-        public decimal PullbackHigh { get; set; }
-        public decimal PullbackLow { get; set; }
-        public int PullbackCandles { get; set; }
-        public bool Complete { get; set; }
-        public DateTime LastTimestamp { get; set; }
-    }
 }
