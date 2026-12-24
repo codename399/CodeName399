@@ -659,7 +659,8 @@
                     trade.LowestPriceChange,
                     1.0m);
 
-            if (trade.TrailingStopLoss > 0m && currentCandle.Close <= trade.TrailingStopLoss)
+            var trailingStopLoss = Math.Max(trade.TrailingStopLoss, CalculateTrailingStopFloor(trade));
+            if (trade.TrailingStopLoss > 0m && currentCandle.Close <= trailingStopLoss)
             {
                 outcome = "TRAILING_STOP_LOSS";
                 return true;
@@ -692,6 +693,26 @@
             if (trade.StopLoss <= 0m)
                 trade.StopLoss = CalculateInitialStopLoss(trade.EntryPrice, trade.LowestPriceChange, 1.0m);
 
+            if (trade.TrailingStopLoss > 0m)
+            {
+                var trailingStopLoss = Math.Max(trade.TrailingStopLoss, CalculateTrailingStopFloor(trade));
+                if (ltp <= trailingStopLoss)
+                {
+                    _logger.LogInformation(
+                        "LIVE EXIT TRAILING STOP TRIGGERED Symbol={Symbol} TickTime={TickTime:yyyy-MM-dd HH:mm:ss.fff} LTP={Ltp:F4} TrailingStopLoss={TrailingStopLoss:F4}",
+                        trade.Symbol, tickTime, ltp, trailingStopLoss);
+                    await PlaceSellOrder(
+                        new Dictionary<string, TradeOrder> { [trade.Symbol] = trade },
+                        new Dictionary<string, List<Candle>> { [trade.SymbolToken] = new() { tickCandle } },
+                        forceSquareOff: false,
+                        forcedExitReason: "TRAILING_STOP_LOSS");
+                    return;
+                }
+
+                await UpdateTrailingStopLossAsync(trade, ltp);
+                return;
+            }
+
             var stopOutcome = _settings.Current.EnableStopLossExecution
                 && trade.StopLoss > 0m && ltp <= trade.StopLoss
                 ? "STOP_LOSS"
@@ -710,32 +731,13 @@
                 return;
             }
 
-            if (trade.TrailingStopLoss > 0m)
-            {
-                if (ltp <= trade.TrailingStopLoss)
-                {
-                    _logger.LogInformation(
-                        "LIVE EXIT TRAILING STOP TRIGGERED Symbol={Symbol} TickTime={TickTime:yyyy-MM-dd HH:mm:ss.fff} LTP={Ltp:F4} TrailingStopLoss={TrailingStopLoss:F4}",
-                        trade.Symbol, tickTime, ltp, trade.TrailingStopLoss);
-                    await PlaceSellOrder(
-                        new Dictionary<string, TradeOrder> { [trade.Symbol] = trade },
-                        new Dictionary<string, List<Candle>> { [trade.SymbolToken] = new() { tickCandle } },
-                        forceSquareOff: false,
-                        forcedExitReason: "TRAILING_STOP_LOSS");
-                    return;
-                }
-
-                await UpdateTrailingStopLossAsync(trade, ltp);
-                return;
-            }
-
             if (trade.TargetPrice <= 0m || ltp < trade.TargetPrice)
                 return;
 
             if (_settings.Current.EnableTrailingStopLoss)
             {
                 trade.TrailingStopLoss = Math.Round(
-                    Math.Max(trade.TargetPrice, ltp - CalculateTrailingStopDistance(trade)),
+                    Math.Max(CalculateTrailingStopFloor(trade), Math.Max(trade.TargetPrice, ltp - CalculateTrailingStopDistance(trade))),
                     2,
                     MidpointRounding.AwayFromZero);
                 await _tradeOrderFileRepository.UpdateAsync(trade);
@@ -776,10 +778,13 @@
             return Math.Max(0.01m, trade.EntryPrice - trade.StopLoss);
         }
 
+        private static decimal CalculateTrailingStopFloor(TradeOrder trade) =>
+            Math.Round(trade.EntryPrice + Math.Max(0m, trade.LowestPriceChange), 2, MidpointRounding.AwayFromZero);
+
         private async Task UpdateTrailingStopLossAsync(TradeOrder trade, decimal ltp)
         {
             var proposedStop = Math.Round(
-                ltp - CalculateTrailingStopDistance(trade),
+                Math.Max(CalculateTrailingStopFloor(trade), ltp - CalculateTrailingStopDistance(trade)),
                 2,
                 MidpointRounding.AwayFromZero);
             if (proposedStop <= trade.TrailingStopLoss)
