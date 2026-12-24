@@ -47,7 +47,6 @@
             ? "India Standard Time"
             : "Asia/Kolkata");
 
-        private readonly SemaphoreSlim _quoteSemaphore = new(2, 2);
         private readonly SemaphoreSlim _buyExecutionSemaphore = new(1, 1);
         private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (MarketQuoteData Quote, List<Candle> Candles, decimal EntryPrice)> _entryWatchlist =
             new(StringComparer.OrdinalIgnoreCase);
@@ -180,156 +179,59 @@
             return owned;
         }
 
-        public long GetActivityVolume(MarketQuoteData quote) =>
-    Math.Max(quote.TradeVolume, Math.Max(quote.DayVolume, Math.Max(quote.Volume, quote.LastTradedQuantity)));
-
-        public async Task<List<MarketQuoteData>> GetQuotesAsync(
-            List<Instrument> instruments,
-            string jwt)
+        public (List<MarketQuoteData> Quotes, Dictionary<string, List<Candle>> Candles) PrepareEntryCandidates(
+            IEnumerable<MarketDataCandidateSnapshot> candidates)
         {
-            var settings = _settings.Current;
-
-            var excluded = (settings.ExcludedSymbols ?? [])
-                .Select(x => x.ToUpperInvariant())
-                .ToHashSet();
-
-            var quotes = await GetQuotesInChunksAsync(instruments, jwt);
-            if (excluded.Count > 0)
-                quotes = quotes.Where(q => !excluded.Contains((q.TradingSymbol ?? string.Empty).ToUpperInvariant())).ToList();
-
-            return quotes;
-        }
-
-        private async Task<List<MarketQuoteData>> GetQuotesInChunksAsync(List<Instrument> instruments, string jwt)
-        {
-            // Quote requests were previously issued one 50-token chunk at a time.
-            // With a full NSE equity master this consumed most of the minute and
-            // caused the next buy evaluation to miss a candle close. Keep a strict
-            // concurrency limit of two (also enforced by _quoteSemaphore), while
-            // allowing independent exchange/token chunks to overlap.
-            var requests = instruments
-                .Where(x => !string.IsNullOrWhiteSpace(x.token) && !string.IsNullOrWhiteSpace(x.exch_seg))
-                .GroupBy(x => x.exch_seg.Trim(), StringComparer.OrdinalIgnoreCase)
-                .SelectMany(group => ChunkTokens(group.Select(x => x.token.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList())
-                    .Select(batch => (Exchange: group.Key, Tokens: batch)))
-                .ToList();
-
             var quotes = new List<MarketQuoteData>();
-            foreach (var request in requests)
-            {
-                // A provider 403 activates the shared endpoint cooldown in RequestHelper.
-                // Stop issuing quote requests for the rest of this scan instead of
-                // queuing dozens of requests that cannot succeed during the cooldown.
-                if (RequestHelper.IsEndpointCoolingDown(AngelApiUrlConstant.marketDataUrl))
-                {
-                    _logger.LogWarning(
-                        "QUOTE SCAN PAUSED: Angel One market-quote endpoint is cooling down. RemainingBatches={RemainingBatches}",
-                        requests.Count - requests.IndexOf(request));
-                    break;
-                }
-
-                var batch = await GetBatchAsync(request.Tokens, jwt, request.Exchange);
-                quotes.AddRange(batch);
-            }
-
-            return quotes;
-        }
-
-        private IEnumerable<List<string>> ChunkTokens(List<string> tokens, int size = 50)
-        {
-            for (var i = 0; i < tokens.Count; i += size)
-                yield return tokens.Skip(i).Take(size).ToList();
-        }
-
-        private async Task<List<MarketQuoteData>> GetBatchAsync(List<string> tokens, string jwt, string exchange)
-        {
-            await _quoteSemaphore.WaitAsync();
-            try
-            {
-                using var request = new HttpRequestMessage(HttpMethod.Post, AngelApiUrlConstant.marketDataUrl);
-                request.AddAngelOneHeaders(_options, jwt);
-                request.AddContent(new
-                {
-                    mode = "FULL",
-                    exchangeTokens = new Dictionary<string, List<string>> { [exchange] = tokens }
-                });
-
-                var result = await _requestHelper.SendAsync<MarketQuoteResponse>(request);
-                var data = result.Data?.Fetched ?? [];
-
-                foreach (var quote in data)
-                {
-                    if (quote.Bid <= 0)
-                        quote.Bid = quote.Depth?.Buy?.Where(x => x.Price > 0).Select(x => x.Price).DefaultIfEmpty(0m).Max() ?? 0m;
-                    if (quote.Ask <= 0)
-                        quote.Ask = quote.Depth?.Sell?.Where(x => x.Price > 0).Select(x => x.Price).DefaultIfEmpty(0m).Min() ?? 0m;
-
-                    quote.Exchange = exchange;
-                    if (!TryParseExchangeTimestamp(quote.ExchangeTradeTime, out var quoteTimeUtc)
-                        && !TryParseExchangeTimestamp(quote.ExchangeFeedTime, out quoteTimeUtc))
-                    {
-                        quoteTimeUtc = DateTime.UtcNow;
-                        _logger.LogWarning(
-                            "Quote has no valid exchange timestamp; using receipt time. Symbol={Symbol} Token={Token}",
-                            quote.TradingSymbol, quote.SymbolToken);
-                    }
-                    quote.QuoteTimeUtc = quoteTimeUtc;
-                }
-
-                return data;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Equity quote request failed for {Exchange}", exchange);
-                return [];
-            }
-            finally
-            {
-                _quoteSemaphore.Release();
-            }
-        }
-
-        private static bool TryParseExchangeTimestamp(string? value, out DateTime timestampUtc)
-        {
-            timestampUtc = default;
-            if (string.IsNullOrWhiteSpace(value)
-                || !DateTime.TryParseExact(
-                    value.Trim(),
-                    ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm:ss.fff", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss.fff"],
-                    CultureInfo.InvariantCulture,
-                    DateTimeStyles.None,
-                    out var exchangeTime))
-                return false;
-
-            var marketTime = DateTime.SpecifyKind(exchangeTime, DateTimeKind.Unspecified);
-            timestampUtc = TimeZoneInfo.ConvertTimeToUtc(marketTime, IndianTimeZone);
-            return true;
-        }
-
-        public async Task<(List<MarketQuoteData> Quotes, Dictionary<string, List<Candle>> Candles)> GetTopQuotes(
-            List<MarketQuoteData> quotes,
-            Dictionary<string, TradeOrder> ownedStocks,
-            int count,
-            DateTime candleCloseTime)
-        {
-            var topQuotes = quotes
-                .Where(x => !ownedStocks.ContainsKey(x.TradingSymbol) && !ownedStocks.Values.Any(t => string.Equals(t.SymbolToken, x.SymbolToken, StringComparison.OrdinalIgnoreCase)))
-                .Where(x => x.Ltp > 10m)
-                .Where(x => GetActivityVolume(x) > 0L)
-                .OrderByDescending(GetActivityVolume)
-                .ThenBy(x => x.Ltp)
-                .Take(count)
-                .ToList();
-
             var candlesByToken = new Dictionary<string, List<Candle>>(StringComparer.OrdinalIgnoreCase);
-            foreach (var quote in topQuotes)
+            foreach (var candidate in candidates ?? [])
             {
-                var candles = await _candleBuilder.GetCompletedCandlesAsync(quote.SymbolToken, candleCloseTime);
-                candlesByToken[quote.SymbolToken] = candles;
-                UpdateQuoteIndicators(quote, candles);
+                var tick = candidate.Tick;
+                if (tick == null || string.IsNullOrWhiteSpace(tick.SymbolToken))
+                    continue;
+
+                var quote = new MarketQuoteData
+                {
+                    SymbolToken = tick.SymbolToken,
+                    TradingSymbol = tick.TradingSymbol,
+                    Exchange = tick.ExchangeType == 3 ? "BSE" : "NSE",
+                    Ltp = tick.Ltp,
+                    Bid = tick.Bid,
+                    Ask = tick.Ask,
+                    Open = tick.Open,
+                    High = tick.High,
+                    Low = tick.Low,
+                    Close = tick.Close,
+                    LastTradedQuantity = tick.LastTradedQuantity,
+                    AveragePrice = tick.AveragePrice,
+                    DayVolume = tick.DayVolume,
+                    Volume = tick.Volume > 0 ? tick.Volume : tick.DayVolume,
+                    TradeVolume = tick.Volume,
+                    PreviousClose = tick.PreviousClose,
+                    QuoteTimeUtc = tick.LastUpdated,
+                    Depth = new MarketQuoteDepth
+                    {
+                        Buy = tick.BidDepth.Select(level => new MarketQuoteDepthLevel
+                        {
+                            Price = level.Price,
+                            Quantity = level.Quantity,
+                            Orders = level.OrderCount
+                        }).ToList(),
+                        Sell = tick.AskDepth.Select(level => new MarketQuoteDepthLevel
+                        {
+                            Price = level.Price,
+                            Quantity = level.Quantity,
+                            Orders = level.OrderCount
+                        }).ToList()
+                    }
+                };
+                var stockCandles = candidate.Candles ?? [];
+                quotes.Add(quote);
+                candlesByToken[quote.SymbolToken] = stockCandles;
+                UpdateQuoteIndicators(quote, stockCandles);
             }
 
-            return (topQuotes, candlesByToken);
+            return (quotes, candlesByToken);
         }
 
         private void UpdateQuoteIndicators(MarketQuoteData quote, List<Candle> completedCandles)

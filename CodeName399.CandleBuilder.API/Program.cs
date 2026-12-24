@@ -15,6 +15,7 @@ builder.Services.AddHttpClient("AngelOneAuthentication", client =>
 });
 builder.Services.AddSingleton<AngelOneSessionProvider>();
 builder.Services.AddSingleton<AngelBinaryParser>();
+builder.Services.AddSingleton<MarketDataCandidateService>();
 builder.Services.AddSingleton<CandleFileStoreService>();
 builder.Services.AddSingleton<MarketCandleBuilder>();
 builder.Services.AddSingleton<AngelMarketDataWebSocketClient>();

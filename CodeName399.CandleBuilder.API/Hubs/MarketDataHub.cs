@@ -8,12 +8,26 @@ public sealed class MarketDataHub : Hub
 {
     private readonly AngelMarketDataWebSocketClient _marketData;
     private readonly MarketCandleBuilder _candleBuilder;
+    private readonly MarketDataCandidateService _candidates;
 
-    public MarketDataHub(AngelMarketDataWebSocketClient marketData, MarketCandleBuilder candleBuilder)
+    public MarketDataHub(
+        AngelMarketDataWebSocketClient marketData,
+        MarketCandleBuilder candleBuilder,
+        MarketDataCandidateService candidates)
     {
         _marketData = marketData;
         _candleBuilder = candleBuilder;
+        _candidates = candidates;
     }
+
+    public Task<List<MarketDataCandidate>> InitializeCandidates(int candidateCount, IReadOnlyCollection<string> excludedSymbols) =>
+        _candidates.InitializeAsync(candidateCount, excludedSymbols, Context.ConnectionAborted);
+
+    public Task<List<MarketDataCandidateSnapshot>> GetTopCandidates(
+        int candidateCount,
+        IReadOnlyCollection<string> excludedSymbols,
+        DateTime candleCloseTime) =>
+        _candidates.GetTopCandidatesAsync(candidateCount, excludedSymbols, candleCloseTime, Context.ConnectionAborted);
 
     public Task Subscribe(IReadOnlyCollection<string> tokens, string exchange) =>
         _marketData.SubscribeAsync(tokens, exchange);

@@ -185,6 +185,37 @@ public sealed class CandleBuilderMarketDataClient : BackgroundService, IMarketDa
         }
     }
 
+    public async Task<List<MarketDataCandidate>> InitializeCandidatesAsync(
+        int candidateCount,
+        IEnumerable<string> excludedSymbols,
+        CancellationToken cancellationToken = default)
+    {
+        await EnsureConnectedAsync(cancellationToken);
+        var candidates = await _connection.InvokeAsync<List<MarketDataCandidate>>(
+            "InitializeCandidates",
+            candidateCount,
+            excludedSymbols.ToList(),
+            cancellationToken);
+        foreach (var group in candidates.GroupBy(candidate => candidate.Exchange, StringComparer.OrdinalIgnoreCase))
+            await SubscribeAsync(group.Select(candidate => candidate.SymbolToken), group.Key);
+        return candidates;
+    }
+
+    public async Task<List<MarketDataCandidateSnapshot>> GetTopCandidatesAsync(
+        int candidateCount,
+        IEnumerable<string> excludedSymbols,
+        DateTime candleCloseTime,
+        CancellationToken cancellationToken = default)
+    {
+        await EnsureConnectedAsync(cancellationToken);
+        return await _connection.InvokeAsync<List<MarketDataCandidateSnapshot>>(
+            "GetTopCandidates",
+            candidateCount,
+            excludedSymbols.ToList(),
+            candleCloseTime,
+            cancellationToken);
+    }
+
     public async Task<List<Candle>> GetCompletedCandlesAsync(
         string symbolToken,
         DateTime candleCloseTime,
