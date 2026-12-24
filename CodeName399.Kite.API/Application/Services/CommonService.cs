@@ -48,6 +48,7 @@
             : "Asia/Kolkata");
 
         private readonly SemaphoreSlim _buyExecutionSemaphore = new(1, 1);
+        private readonly HashSet<string> _reservedTradeSymbols = new(StringComparer.OrdinalIgnoreCase);
         private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (MarketQuoteData Quote, List<Candle> Candles, decimal EntryPrice)> _entryWatchlist =
             new(StringComparer.OrdinalIgnoreCase);
         private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _entryTickInProgress =
@@ -198,6 +199,9 @@
                     Ltp = tick.Ltp,
                     Bid = tick.Bid,
                     Ask = tick.Ask,
+                    SequenceNumber = tick.SequenceNumber,
+                    ExchangeTime = tick.ExchangeTime,
+                    MarketDataMode = tick.MarketDataMode,
                     Open = tick.Open,
                     High = tick.High,
                     Low = tick.Low,
@@ -205,6 +209,8 @@
                     LastTradedQuantity = tick.LastTradedQuantity,
                     AveragePrice = tick.AveragePrice,
                     DayVolume = tick.DayVolume,
+                    TotalBuyQuantity = tick.TotalBuyQuantity,
+                    TotalSellQuantity = tick.TotalSellQuantity,
                     Volume = tick.Volume > 0 ? tick.Volume : tick.DayVolume,
                     TradeVolume = tick.Volume,
                     PreviousClose = tick.PreviousClose,
@@ -223,7 +229,8 @@
                             Quantity = level.Quantity,
                             Orders = level.OrderCount
                         }).ToList()
-                    }
+                    },
+                    Footprint = candidate.Footprint
                 };
                 var stockCandles = candidate.Candles ?? [];
                 quotes.Add(quote);
@@ -292,56 +299,23 @@
                     try
                     {
                         var openTrades = await GetOwnedStocksAsync();
+                        _reservedTradeSymbols.RemoveWhere(symbol =>
+                            !openTrades.ContainsKey(symbol));
+                        var effectiveOpenTrades = openTrades.Count
+                            + _reservedTradeSymbols.Count(symbol => !openTrades.ContainsKey(symbol));
                         var maxTrades = Math.Max(1, _settings.Current.MaxTrades);
-                        if (openTrades.Count >= maxTrades)
+                        if (effectiveOpenTrades >= maxTrades)
                         {
-                            _logger.LogInformation("BUY SKIPPED Symbol={Symbol} Reason=MaxTradesReached OpenTrades={OpenTrades} MaxTrades={MaxTrades}", quote.TradingSymbol, openTrades.Count, maxTrades);
+                            _logger.LogInformation("BUY SKIPPED Symbol={Symbol} Reason=MaxTradesReached OpenTrades={OpenTrades} ReservedTrades={ReservedTrades} EffectiveOpenTrades={EffectiveOpenTrades} MaxTrades={MaxTrades}", quote.TradingSymbol, openTrades.Count, _reservedTradeSymbols.Count, effectiveOpenTrades, maxTrades);
                             return;
                         }
                         var quoteCandles = candles.TryGetValue(quote.SymbolToken, out var loadedCandles)
                             ? loadedCandles
                             : new List<Candle>();
 
-                        // The RSI key-zone setup is an independent alternative to EMA/VWAP.
                         var entrySatisfied = EntryStrategyService.TryGetEntryReason(
-                            quote, quoteCandles, _settings.Current, out var entryPrice, out var entryReason);
-                        if (!entrySatisfied)
-                        {
-                            var emaVwapReason = entryReason;
-                            try
-                            {
-                                var rsiExecutionCandles = quoteCandles;
-                                var signalCloseTime = rsiExecutionCandles.Count > 0
-                                    ? rsiExecutionCandles[^1].Timestamp.AddMinutes(1)
-                                    : GetNextCandleCloseTime();
-                                var fifteenMinuteCandles = await _candleBuilder.GetAggregatedCandlesAsync(
-                                    quote.SymbolToken, signalCloseTime, TimeSpan.FromMinutes(15));
-                                var hourlyCandles = await _candleBuilder.GetAggregatedCandlesAsync(
-                                    quote.SymbolToken, signalCloseTime, TimeSpan.FromHours(1));
-                                var dailyCandles = await _candleBuilder.GetAggregatedCandlesAsync(
-                                    quote.SymbolToken, signalCloseTime, TimeSpan.FromDays(1));
-
-                                entrySatisfied = EntryStrategyService.TryGetRsiKeyZoneEntryReason(
-                                    quote, rsiExecutionCandles, fifteenMinuteCandles, hourlyCandles, dailyCandles,
-                                    out var rsiEntryPrice, out var rsiEntryReason);
-                                if (entrySatisfied)
-                                {
-                                    entryPrice = rsiEntryPrice;
-                                    entryReason = rsiEntryReason;
-                                }
-                                else
-                                {
-                                    entryReason = $"EMA+VWAP={emaVwapReason}; {rsiEntryReason}";
-                                }
-                            }
-                            catch (Exception ex)
-                            {
-                                _logger.LogWarning(ex,
-                                    "RSI key-zone entry evaluation failed because Candle Builder candles were unavailable. Symbol={Symbol}, Token={Token}",
-                                    quote.TradingSymbol, quote.SymbolToken);
-                                entryReason = $"EMA+VWAP={emaVwapReason}; RsiKeyZoneCandleBuilderUnavailable";
-                            }
-                        }
+                            quote, quoteCandles, _settings.Current,
+                            out var entryPrice, out var entryReason);
 
                         _logger.LogInformation(
                             "ENTRY PRICE EVALUATION IST={Time:yyyy-MM-dd HH:mm:ss.fff} Symbol={Symbol} Token={Token} LTP={Ltp:F2} EntryPrice={EntryPrice:F2} CandleCount={CandleCount} EntryConditionSatisfied={Satisfied} Reason={Reason}",
@@ -364,6 +338,10 @@
                             quote.Ltp = ltp;
 
                             var tradeOrder = MarketQuoteData.ToTradeOrder(quote, _settings.Current.EnableAutoTrading);
+                            if (string.IsNullOrWhiteSpace(tradeOrder.Symbol))
+                                tradeOrder.Symbol = string.IsNullOrWhiteSpace(quote.TradingSymbol)
+                                    ? "UNKNOWN-SYMBOL"
+                                    : quote.TradingSymbol.Trim();
                             tradeOrder.EntryReason = entryReason;
                             tradeOrder.EntryPrice = entryPrice;
                             tradeOrder.StopLoss = Math.Round(entryPrice - (quote.LowestPriceChange * 2m), 2, MidpointRounding.AwayFromZero);
@@ -383,6 +361,7 @@
                                 // If the request times out, retaining this record prevents a duplicate buy
                                 // while broker/order-websocket reconciliation determines whether it filled.
                                 await _tradeOrderFileRepository.SaveAsync(tradeOrder);
+                                _reservedTradeSymbols.Add(tradeOrder.Symbol);
 
                                 var orderTag = $"CN399-BUY-{Guid.NewGuid():N}"[..19];
                                 PlaceOrderResponse buyResponse;
@@ -419,6 +398,7 @@
                                 if (buyResponse?.Status != true)
                                 {
                                     await _tradeOrderFileRepository.DeleteAsync(tradeOrder.Symbol);
+                                    _reservedTradeSymbols.Remove(tradeOrder.Symbol);
                                     _logger.LogError(
                                         "LIVE BUY ORDER REJECTED Symbol={Symbol} Quantity={Quantity} Message={Message}",
                                         tradeOrder.Symbol, tradeOrder.Quantity, buyResponse?.Message);
@@ -433,17 +413,21 @@
                             else
                             {
                                 await _tradeOrderFileRepository.SaveAsync(tradeOrder);
+                                _reservedTradeSymbols.Add(tradeOrder.Symbol);
                             }
 
                             await _quotePublisher.SetOwnedAsync(tradeOrder.SymbolToken, tradeOrder.Quantity, tradeOrder.TotalInvestment, tradeOrder.StopLoss);
                             // Ensure the newly opened position receives live ticks for immediate exit monitoring.
                             await _webSocket.SubscribeAsync([tradeOrder.SymbolToken], tradeOrder.Exchange);
 
-                            EmailHelper.SendEmail(
-                        EmailHelper.BuildBuyOrderEmail(tradeOrder),
-                        _settings.Current,
-                        $"{tradeOrder.ExecutionMode} EXECUTED {tradeOrder.Symbol}",
-                        true);
+                            var emailSymbol = string.IsNullOrWhiteSpace(tradeOrder.Symbol)
+                                ? "UNKNOWN-SYMBOL"
+                                : tradeOrder.Symbol;
+                            EmailHelper.SendTradeEmail(
+                                EmailHelper.BuildBuyOrderEmail(tradeOrder),
+                                _settings.Current,
+                                $"{tradeOrder.ExecutionMode} EXECUTED {emailSymbol}",
+                                true);
                         }
                     }
                     finally

@@ -95,6 +95,164 @@ public sealed class MarketCandleBuilder
             .ToList();
     }
 
+    public async Task<FootprintSnapshot?> GetFootprintSnapshotAsync(
+        string symbolToken,
+        string tradingSymbol,
+        string exchange,
+        DateTime candleCloseTime,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(symbolToken))
+            return null;
+
+        var marketCloseTime = ToMarketTime(candleCloseTime);
+        var instrument = _instruments.GetOrAdd(symbolToken, _ => new InstrumentCandles());
+        await instrument.Gate.WaitAsync(cancellationToken);
+        try
+        {
+            await EnsureLoadedAsync(symbolToken, instrument, cancellationToken);
+            var latest = instrument.LatestTick;
+            var completedMinutes = instrument.FootprintMinutes
+                .Where(pair => pair.Key.AddMinutes(1) <= marketCloseTime)
+                .Select(pair => ToPublicAggregate(pair.Value, pair.Key, true))
+                .OrderBy(aggregate => aggregate.Timestamp)
+                .TakeLast(500)
+                .ToList();
+
+            var minuteCandles = instrument.ByMinute
+                .Where(pair => pair.Key.AddMinutes(1) <= marketCloseTime)
+                .Select(pair => Copy(pair.Value))
+                .OrderBy(candle => candle.Timestamp)
+                .TakeLast(500)
+                .ToList();
+
+            var fiveMinuteCandles = minuteCandles
+                .GroupBy(candle => GetBucketStart(candle.Timestamp, TimeSpan.FromMinutes(5)))
+                .Select(group =>
+                {
+                    var ordered = group.OrderBy(candle => candle.Timestamp).ToList();
+                    var start = group.Key;
+                    var end = start.AddMinutes(5);
+                    if (end > marketCloseTime)
+                        return null;
+                    return new Candle
+                    {
+                        Timestamp = start,
+                        Open = ordered[0].Open,
+                        High = ordered.Max(candle => candle.High),
+                        Low = ordered.Min(candle => candle.Low),
+                        Close = ordered[^1].Close,
+                        Volume = ordered.Sum(candle => candle.Volume)
+                    };
+                })
+                .Where(candle => candle != null)
+                .Select(candle => candle!)
+                .OrderBy(candle => candle.Timestamp)
+                .TakeLast(500)
+                .ToList();
+
+            var latestFiveMinute = fiveMinuteCandles.Count > 0 ? fiveMinuteCandles[^1] : null;
+            var bidDepth = latest?.BidDepth.Sum(level => (decimal)level.Quantity) ?? 0m;
+            var askDepth = latest?.AskDepth.Sum(level => (decimal)level.Quantity) ?? 0m;
+            decimal? depthImbalance = bidDepth + askDepth > 0m
+                ? (bidDepth - askDepth) / (bidDepth + askDepth)
+                : null;
+
+            var nowUtc = DateTime.UtcNow;
+            var localReceiveUtc = instrument.LatestLocalReceiveTimeUtc;
+            var exchangeTimeUtc = instrument.LatestExchangeTimeUtc;
+            var dataFresh = latest != null
+                && exchangeTimeUtc != default
+                && nowUtc - exchangeTimeUtc.ToUniversalTime() <= TimeSpan.FromSeconds(10);
+            var depthValid = latest != null
+                && latest.BidDepth.Count > 0
+                && latest.AskDepth.Count > 0
+                && latest.Bid > 0m
+                && latest.Ask >= latest.Bid;
+
+            var currentMinute = instrument.LatestMinute != default
+                && instrument.FootprintMinutes.TryGetValue(instrument.LatestMinute, out var currentState)
+                    ? ToPublicAggregate(currentState, instrument.LatestMinute, false)
+                    : null;
+
+            var buyPressure = instrument.EstimatedBuyPressure;
+            var sellPressure = instrument.EstimatedSellPressure;
+            var pressureTotal = buyPressure + sellPressure;
+            var pressureDelta = pressureTotal > 0m
+                ? 100m * (buyPressure - sellPressure) / pressureTotal
+                : 0m;
+            var estimatedCvd = instrument.EstimatedCVD;
+
+            decimal? breakoutReference = completedMinutes.Count > 0
+                ? completedMinutes[^1].High
+                : minuteCandles.Count > 0
+                    ? minuteCandles[^1].High
+                    : null;
+
+            var fiveMinuteBullish = latestFiveMinute != null && latestFiveMinute.Close > latestFiveMinute.Open;
+            decimal? trigger = breakoutReference.HasValue
+                ? breakoutReference.Value
+                : null;
+
+            return new FootprintSnapshot
+            {
+                SymbolToken = symbolToken,
+                TradingSymbol = tradingSymbol,
+                Exchange = exchange,
+                DataMode = "ESTIMATED",
+                EntryState = "WAIT",
+                RejectionReason = !dataFresh
+                    ? "STALE_MARKET_DATA"
+                    : !depthValid ? "INVALID_OR_MISSING_DEPTH" : string.Empty,
+                WebSocketConnected = latest != null,
+                DataFresh = dataFresh,
+                DepthValid = depthValid,
+                SpreadValid = latest != null && latest.Spread > 0m,
+                CrossedDepth = latest != null && latest.Bid > 0m && latest.Ask > 0m && latest.Ask < latest.Bid,
+                CurrentMinuteValid = currentMinute?.CurrentIntervalValid == true,
+                FiveMinuteStructureBullish = fiveMinuteBullish,
+                LatestExchangeTimeUtc = exchangeTimeUtc,
+                LatestLocalReceiveTimeUtc = localReceiveUtc,
+                Ltp = latest?.Ltp ?? 0m,
+                Bid = latest?.Bid ?? 0m,
+                Ask = latest?.Ask ?? 0m,
+                Spread = latest?.Spread ?? 0m,
+                SpreadPercent = latest?.SpreadPercent ?? 0m,
+                LastTradedQuantity = latest?.LastTradedQuantity ?? 0,
+                CumulativeDayVolume = latest?.DayVolume ?? 0,
+                CumulativeVolumeBaseline = instrument.MinuteVolumeBaseline,
+                CumulativeVolumeIncrement = instrument.LastCumulativeVolumeIncrement,
+                CumulativeVolumeReset = instrument.CumulativeVolumeReset,
+                CurrentMinute = currentMinute,
+                CompletedMinutes = completedMinutes,
+                FiveMinuteCandles = fiveMinuteCandles,
+                LatestCompletedFiveMinuteCandle = latestFiveMinute,
+                BidDepth = bidDepth,
+                AskDepth = askDepth,
+                DepthImbalance = depthImbalance,
+                EstimatedBuyPressure = buyPressure,
+                EstimatedSellPressure = sellPressure,
+                EstimatedDelta = pressureTotal > 0m ? buyPressure - sellPressure : null,
+                EstimatedDeltaPercent = pressureTotal > 0m ? pressureDelta : null,
+                EstimatedCVD = estimatedCvd,
+                EstimatedPressureDeltaPercent = pressureDelta,
+                EstimatedDeltaAvailable = pressureTotal > 0m,
+                TickSize = null,
+                AbsorptionZoneLow = null,
+                AbsorptionZoneHigh = null,
+                AbsorptionScore = 0m,
+                AbsorptionState = "UNAVAILABLE",
+                EntryTriggerPrice = trigger,
+                BreakoutReferenceHigh = breakoutReference,
+                EntryTriggerState = trigger.HasValue ? "WAITING_FOR_PRICE_CONFIRMATION" : "UNAVAILABLE"
+            };
+        }
+        finally
+        {
+            instrument.Gate.Release();
+        }
+    }
+
     public async Task<List<CompletedMarketCandle>> GetNewlyCompletedCandlesAsync(
         DateTime utcNow,
         CancellationToken cancellationToken = default)
@@ -149,6 +307,34 @@ public sealed class MarketCandleBuilder
         {
             await EnsureLoadedAsync(tick.SymbolToken, instrument, cancellationToken);
 
+            instrument.LatestTick = tick;
+            instrument.LatestExchangeTimeUtc = tick.ExchangeTime;
+            instrument.LatestLocalReceiveTimeUtc = DateTime.UtcNow;
+
+            if (instrument.HasCumulativeVolumeBaseline)
+            {
+                if (tick.DayVolume < instrument.PreviousCumulativeVolume)
+                {
+                    instrument.CumulativeVolumeReset = true;
+                    instrument.LastCumulativeVolumeIncrement = 0;
+                    instrument.MinuteVolumeBaseline = tick.DayVolume;
+                    instrument.EstimatedCVD = 0m;
+                }
+                else
+                {
+                    instrument.CumulativeVolumeReset = false;
+                    instrument.LastCumulativeVolumeIncrement = tick.DayVolume - instrument.PreviousCumulativeVolume;
+                }
+            }
+            else
+            {
+                instrument.CumulativeVolumeReset = false;
+                instrument.LastCumulativeVolumeIncrement = 0;
+                instrument.MinuteVolumeBaseline = tick.DayVolume;
+            }
+            instrument.PreviousCumulativeVolume = tick.DayVolume;
+            instrument.HasCumulativeVolumeBaseline = true;
+
             var exchangeTimeUtc = DateTime.SpecifyKind(tick.ExchangeTime, DateTimeKind.Utc);
             var marketTime = TimeZoneInfo.ConvertTimeFromUtc(exchangeTimeUtc, IndianTimeZone);
             var minute = new DateTime(
@@ -159,6 +345,37 @@ public sealed class MarketCandleBuilder
                 marketTime.Minute,
                 0,
                 DateTimeKind.Unspecified);
+
+            if (minute > instrument.LatestMinute)
+            {
+                instrument.EstimatedBuyPressure = 0m;
+                instrument.EstimatedSellPressure = 0m;
+                instrument.EstimatedCVD = 0m;
+            }
+
+            var previousLtp = instrument.PreviousLtp;
+            instrument.PreviousLtp = tick.Ltp;
+            if (previousLtp > 0m)
+            {
+                var buying = tick.Ltp > previousLtp
+                    && tick.Ask > 0m && tick.Ltp >= tick.Ask;
+                var selling = tick.Ltp < previousLtp
+                    && tick.Bid > 0m && tick.Ltp <= tick.Bid;
+                if (buying)
+                {
+                    instrument.EstimatedBuyPressure += 1m;
+                    instrument.EstimatedCVD += 1m;
+                    if (instrument.FootprintMinutes.TryGetValue(minute, out var pressureMinute))
+                        pressureMinute.EstimatedBuyPressure += 1m;
+                }
+                else if (selling)
+                {
+                    instrument.EstimatedSellPressure += 1m;
+                    instrument.EstimatedCVD -= 1m;
+                    if (instrument.FootprintMinutes.TryGetValue(minute, out var pressureMinute))
+                        pressureMinute.EstimatedSellPressure += 1m;
+                }
+            }
 
             if (minute < instrument.LatestMinute)
             {
@@ -201,6 +418,7 @@ public sealed class MarketCandleBuilder
                 });
                 instrument.MinuteTickTimes[minute] = (exchangeTimeUtc, exchangeTimeUtc);
                 instrument.MinuteVolumeBaselines[minute] = instrument.MinuteVolumeBaseline;
+                instrument.FootprintMinutes[minute] = CreateFootprintState(tick, instrument, minute);
                 instrument.MinutePreviousDayVolumes[minute] = tick.DayVolume;
 
                 instrument.PreviousDayVolume = tick.DayVolume;
@@ -224,6 +442,12 @@ public sealed class MarketCandleBuilder
             }
 
             var candle = instrument.ByMinute[minute];
+            if (!instrument.FootprintMinutes.TryGetValue(minute, out var footprint))
+            {
+                footprint = CreateFootprintState(tick, instrument, minute);
+                instrument.FootprintMinutes[minute] = footprint;
+            }
+            UpdateFootprintState(footprint, tick, instrument, minute);
             candle.High = Math.Max(candle.High, tick.Ltp);
             candle.Low = Math.Min(candle.Low, tick.Ltp);
             if (exchangeTimeUtc < instrument.EarliestTickTimeUtc)
@@ -245,6 +469,12 @@ public sealed class MarketCandleBuilder
 
             instrument.PreviousDayVolume = tick.DayVolume;
             instrument.MinuteVolumeBaselines[minute] = instrument.MinuteVolumeBaseline;
+            if (!instrument.FootprintMinutes.TryGetValue(minute, out var footprintState))
+            {
+                footprintState = CreateFootprintState(tick, instrument, minute);
+                instrument.FootprintMinutes[minute] = footprintState;
+            }
+            UpdateFootprintState(footprintState, tick, instrument, minute);
             instrument.MinutePreviousDayVolumes[minute] = tick.DayVolume;
             var tickTimes = instrument.MinuteTickTimes.GetValueOrDefault(minute, (exchangeTimeUtc, exchangeTimeUtc));
             if (exchangeTimeUtc < tickTimes.Item1)
@@ -340,6 +570,84 @@ public sealed class MarketCandleBuilder
             DateTimeKind.Unspecified);
     }
 
+    private static FootprintMinuteAggregate ToPublicAggregate(
+        FootprintMinuteState state,
+        DateTime timestamp,
+        bool isComplete)
+    {
+        var depthTotal = state.BidDepth + state.AskDepth;
+        return new FootprintMinuteAggregate
+        {
+            Timestamp = timestamp,
+            IsComplete = isComplete,
+            Open = state.Open,
+            High = state.High,
+            Low = state.Low,
+            Close = state.Close,
+            Volume = state.Volume,
+            CumulativeVolumeBaseline = state.CumulativeVolumeBaseline,
+            CumulativeVolumeIncrement = state.CumulativeVolumeIncrement,
+            BidDepth = state.BidDepth,
+            AskDepth = state.AskDepth,
+            DepthImbalance = depthTotal > 0m ? (state.BidDepth - state.AskDepth) / depthTotal : null,
+            EstimatedBuyPressure = state.EstimatedBuyPressure,
+            EstimatedSellPressure = state.EstimatedSellPressure,
+            DataFresh = state.DataFresh,
+            DepthValid = state.DepthValid,
+            CurrentIntervalValid = state.CurrentIntervalValid,
+            DataMode = "ESTIMATED"
+        };
+    }
+
+    private static FootprintMinuteState CreateFootprintState(
+        MarketTick tick,
+        InstrumentCandles instrument,
+        DateTime minute)
+    {
+        var state = new FootprintMinuteState
+        {
+            Open = tick.Ltp,
+            High = tick.Ltp,
+            Low = tick.Ltp,
+            Close = tick.Ltp,
+            Volume = instrument.LastCumulativeVolumeIncrement,
+            CumulativeVolumeBaseline = instrument.MinuteVolumeBaseline,
+            CumulativeVolumeIncrement = instrument.LastCumulativeVolumeIncrement,
+            BidDepth = tick.BidDepth.Sum(level => (decimal)level.Quantity),
+            AskDepth = tick.AskDepth.Sum(level => (decimal)level.Quantity),
+            DataFresh = true,
+            DepthValid = tick.BidDepth.Count > 0 && tick.AskDepth.Count > 0 && tick.Bid > 0m && tick.Ask >= tick.Bid,
+            CurrentIntervalValid = tick.Ltp > 0m
+        };
+        return state;
+    }
+
+    private static void UpdateFootprintState(
+        FootprintMinuteState state,
+        MarketTick tick,
+        InstrumentCandles instrument,
+        DateTime minute)
+    {
+        state.High = Math.Max(state.High, tick.Ltp);
+        state.Low = Math.Min(state.Low, tick.Ltp);
+        state.Close = tick.Ltp;
+        state.Volume = instrument.LastCumulativeVolumeIncrement > 0
+            ? state.Volume + instrument.LastCumulativeVolumeIncrement
+            : state.Volume;
+        state.CumulativeVolumeBaseline = instrument.MinuteVolumeBaseline;
+        state.CumulativeVolumeIncrement = instrument.LastCumulativeVolumeIncrement;
+        state.BidDepth = tick.BidDepth.Sum(level => (decimal)level.Quantity);
+        state.AskDepth = tick.AskDepth.Sum(level => (decimal)level.Quantity);
+        state.DataFresh = instrument.LatestExchangeTimeUtc != default
+            && DateTime.UtcNow - instrument.LatestExchangeTimeUtc.ToUniversalTime() <= TimeSpan.FromSeconds(10);
+        state.DepthValid = tick.BidDepth.Count > 0
+            && tick.AskDepth.Count > 0
+            && tick.Bid > 0m
+            && tick.Ask >= tick.Bid;
+        state.CurrentIntervalValid = tick.Ltp > 0m && state.DataFresh && state.DepthValid;
+
+    }
+
     private static Candle Copy(Candle candle) => new()
     {
         Timestamp = candle.Timestamp,
@@ -357,6 +665,7 @@ public sealed class MarketCandleBuilder
         public Dictionary<DateTime, (DateTime, DateTime)> MinuteTickTimes { get; } = new();
         public Dictionary<DateTime, long> MinuteVolumeBaselines { get; } = new();
         public Dictionary<DateTime, long> MinutePreviousDayVolumes { get; } = new();
+        public SortedDictionary<DateTime, FootprintMinuteState> FootprintMinutes { get; } = new();
         public DateTime LatestMinute { get; set; }
         public DateTime LastPublishedMinute { get; set; }
         public DateTime EarliestTickTimeUtc { get; set; }
@@ -365,5 +674,34 @@ public sealed class MarketCandleBuilder
         public long PreviousDayVolume { get; set; }
         public bool HasPreviousDayVolume { get; set; }
         public bool Loaded { get; set; }
+        public MarketTick? LatestTick { get; set; }
+        public DateTime LatestExchangeTimeUtc { get; set; }
+        public DateTime LatestLocalReceiveTimeUtc { get; set; }
+        public decimal PreviousLtp { get; set; }
+        public decimal EstimatedBuyPressure { get; set; }
+        public decimal EstimatedSellPressure { get; set; }
+        public decimal EstimatedCVD { get; set; }
+        public long PreviousCumulativeVolume { get; set; }
+        public long LastCumulativeVolumeIncrement { get; set; }
+        public bool HasCumulativeVolumeBaseline { get; set; }
+        public bool CumulativeVolumeReset { get; set; }
+    }
+
+    private sealed class FootprintMinuteState
+    {
+        public decimal Open { get; set; }
+        public decimal High { get; set; }
+        public decimal Low { get; set; }
+        public decimal Close { get; set; }
+        public decimal Volume { get; set; }
+        public long CumulativeVolumeBaseline { get; set; }
+        public long CumulativeVolumeIncrement { get; set; }
+        public decimal BidDepth { get; set; }
+        public decimal AskDepth { get; set; }
+        public decimal EstimatedBuyPressure { get; set; }
+        public decimal EstimatedSellPressure { get; set; }
+        public bool DataFresh { get; set; }
+        public bool DepthValid { get; set; }
+        public bool CurrentIntervalValid { get; set; }
     }
 }

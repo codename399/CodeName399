@@ -302,6 +302,10 @@ namespace CodeName399.Kite.API.Helpers
                     .AppendLine("</td></tr>");
             }
 
+            var symbolName = string.IsNullOrWhiteSpace(trade.Symbol)
+                ? "UNKNOWN-SYMBOL"
+                : trade.Symbol;
+
             return $$"""
 <!DOCTYPE html>
 <html>
@@ -327,7 +331,7 @@ thead th { background:#0d6efd; color:#fff; }
 <div class="container">
   <div class="header">
     <h2>{{H(title)}}</h2>
-    <p>{{H(trade.Symbol)}} · {{H(trade.Exchange)}} · {{H(trade.ExecutionMode)}}</p>
+    <p>{{H(symbolName)}} · {{H(trade.Exchange)}} · {{H(trade.ExecutionMode)}}</p>
   </div>
   <div class="content">
     <h3>Trade Order Details</h3>

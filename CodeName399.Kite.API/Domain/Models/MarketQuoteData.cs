@@ -12,15 +12,21 @@ namespace CodeName399.Kite.API.Models
         public decimal Ltp { get; set; }
         public decimal Bid { get; set; }
         public decimal Ask { get; set; }
+        public long SequenceNumber { get; set; }
+        public DateTime ExchangeTime { get; set; }
+        public int MarketDataMode { get; set; }
         public decimal Open { get; set; }
         public long LastTradedQuantity { get; set; }
         public decimal AveragePrice { get; set; }
         public long DayVolume { get; set; }
+        public double TotalBuyQuantity { get; set; }
+        public double TotalSellQuantity { get; set; }
         public int Quantity { get; set; }
         public decimal PreviousClose { get; set; }
         public long Volume { get; set; }
         [JsonPropertyName("depth")]
         public MarketQuoteDepth? Depth { get; set; }
+        public FootprintSnapshot? Footprint { get; set; }
         public decimal Spread => Bid > 0 && Ask > 0 ? Math.Max(0, Ask - Bid) : 0;
         public decimal SpreadPercent => Ltp > 0 ? Spread / Ltp * 100m : 0;
         public decimal High { get; set; }

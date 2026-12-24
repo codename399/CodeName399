@@ -138,11 +138,21 @@ public sealed class MarketDataCandidateService
         var snapshots = new List<MarketDataCandidateSnapshot>(candidates.Count);
         foreach (var tick in candidates)
         {
+            if (_candidateUniverse.TryGetValue(tick.SymbolToken, out var candidate)
+                && !string.IsNullOrWhiteSpace(candidate.TradingSymbol))
+                tick.TradingSymbol = candidate.TradingSymbol;
+
             var candles = await _candleBuilder.GetCompletedCandlesAsync(
                 tick.SymbolToken,
                 candleCloseTime,
                 cancellationToken);
-            snapshots.Add(new MarketDataCandidateSnapshot(tick, candles));
+            var footprint = await _candleBuilder.GetFootprintSnapshotAsync(
+                tick.SymbolToken,
+                candidate.TradingSymbol,
+                candidate.Exchange,
+                candleCloseTime,
+                cancellationToken);
+            snapshots.Add(new MarketDataCandidateSnapshot(tick, candles, footprint));
         }
 
         return snapshots;

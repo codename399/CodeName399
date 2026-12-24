@@ -172,11 +172,16 @@ public sealed class MarketQuotePublisher : BackgroundService
         if (tick.Ltp > 0) quote.Ltp = tick.Ltp;
         quote.Bid = tick.Bid;
         quote.Ask = tick.Ask;
+        quote.SequenceNumber = tick.SequenceNumber;
+        quote.ExchangeTime = tick.ExchangeTime;
+        quote.MarketDataMode = tick.MarketDataMode;
         if (tick.Open > 0) quote.Open = tick.Open;
         if (tick.High > 0) quote.High = tick.High;
         if (tick.Low > 0) quote.Low = tick.Low;
         if (tick.Close > 0) quote.Close = tick.Close;
         quote.LastTradedQuantity = tick.LastTradedQuantity;
+        quote.TotalBuyQuantity = tick.TotalBuyQuantity;
+        quote.TotalSellQuantity = tick.TotalSellQuantity;
         if (tick.AveragePrice > 0) quote.AveragePrice = tick.AveragePrice;
         if (tick.BidDepth.Count > 0 || tick.AskDepth.Count > 0)
         {
