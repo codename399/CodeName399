@@ -13,6 +13,9 @@ public sealed class MarketDataCandidateService
 {
     private const string InstrumentUrl = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json";
     private const string QuoteUrl = "/rest/secure/angelbroking/market/v1/quote/";
+    private const decimal MinimumStockPrice = 20m;
+    private const decimal MinimumCurrentTradedValue = 10_000_000m;
+    private const decimal MaximumSpreadPercent = 0.15m;
     private static readonly TimeZoneInfo IndianTimeZone = TimeZoneInfo.FindSystemTimeZoneById(
         OperatingSystem.IsWindows() ? "India Standard Time" : "Asia/Kolkata");
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
@@ -78,11 +81,16 @@ public sealed class MarketDataCandidateService
                         Quote = quote
                     };
                 })
-                .Where(item => !excluded.Contains(item.Quote.TradingSymbol)
-                    && item.Quote.Ltp > 10m
-                    && GetActivityVolume(item.Quote) > 0)
-                .OrderByDescending(item => GetActivityVolume(item.Quote))
-                .ThenBy(item => item.Quote.Ltp)
+                .Where(item => item.Instrument.Exchange.Equals("NSE", StringComparison.OrdinalIgnoreCase)
+                    && !excluded.Contains(item.Quote.TradingSymbol)
+                    && item.Quote.Ltp > MinimumStockPrice
+                    && GetCurrentTradedValue(item.Quote) >= MinimumCurrentTradedValue
+                    && GetSpreadPercent(item.Quote) is decimal spreadPercent
+                    && spreadPercent < MaximumSpreadPercent)
+                .OrderByDescending(item => GetCurrentTradedValue(item.Quote))
+                .ThenByDescending(item => GetUpwardMomentum(item.Quote.Ltp, item.Quote.Open))
+                .ThenByDescending(item => GetActivityVolume(item.Quote))
+                .ThenBy(item => item.Quote.TradingSymbol, StringComparer.OrdinalIgnoreCase)
                 .Take(candidateCount)
                 .Select(item => new MarketDataCandidate(
                     item.Instrument.Token,
@@ -127,11 +135,17 @@ public sealed class MarketDataCandidateService
         var excluded = NormalizeSymbols(excludedSymbols);
         var candidates = _latestTicks.Values
             .Where(tick => _candidateUniverse.TryGetValue(tick.SymbolToken, out var candidate)
+                && candidate.Exchange.Equals("NSE", StringComparison.OrdinalIgnoreCase)
                 && !excluded.Contains(candidate.TradingSymbol)
-                && tick.Ltp > 10m
-                && GetActivityVolume(tick) > 0)
-            .OrderByDescending(GetActivityVolume)
-            .ThenBy(tick => tick.Ltp)
+                && tick.Ltp > MinimumStockPrice
+                && GetCurrentTradedValue(tick) >= MinimumCurrentTradedValue
+                && tick.Bid > 0m
+                && tick.Ask >= tick.Bid
+                && tick.SpreadPercent < MaximumSpreadPercent)
+            .OrderByDescending(GetCurrentTradedValue)
+            .ThenByDescending(tick => GetUpwardMomentum(tick.Ltp, tick.Open))
+            .ThenByDescending(GetActivityVolume)
+            .ThenBy(tick => tick.TradingSymbol, StringComparer.OrdinalIgnoreCase)
             .Take(Math.Max(0, candidateCount))
             .ToList();
 
@@ -247,6 +261,27 @@ public sealed class MarketDataCandidateService
     private static long GetActivityVolume(MarketTick tick) =>
         Math.Max(tick.Volume, Math.Max(tick.DayVolume, tick.LastTradedQuantity));
 
+    private static decimal GetCurrentTradedValue(QuoteRecord quote) =>
+        quote.Ltp * Math.Max(quote.TradeVolume, Math.Max(quote.DayVolume, quote.Volume));
+
+    private static decimal GetCurrentTradedValue(MarketTick tick) =>
+        tick.Ltp * Math.Max(tick.Volume, tick.DayVolume);
+
+    private static decimal? GetSpreadPercent(QuoteRecord quote)
+    {
+        var bids = quote.Depth?.Buy.Where(level => level.Price > 0m).ToList();
+        var asks = quote.Depth?.Sell.Where(level => level.Price > 0m).ToList();
+        if (quote.Ltp <= 0m || bids == null || bids.Count == 0 || asks == null || asks.Count == 0)
+            return null;
+
+        var bestBid = bids.Max(level => level.Price);
+        var bestAsk = asks.Min(level => level.Price);
+        return bestAsk >= bestBid ? (bestAsk - bestBid) / quote.Ltp * 100m : null;
+    }
+
+    private static decimal GetUpwardMomentum(decimal ltp, decimal open) =>
+        open > 0m ? (ltp - open) / open : decimal.MinValue;
+
     private static string GetLocalIp() => Dns.GetHostAddresses(Dns.GetHostName())
         .FirstOrDefault(address => address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(address))
         ?.ToString() ?? IPAddress.Loopback.ToString();
@@ -290,5 +325,18 @@ public sealed class MarketDataCandidateService
         public long DayVolume { get; set; }
         public long Volume { get; set; }
         public long TradeVolume { get; set; }
+        public decimal Open { get; set; }
+        public QuoteDepth? Depth { get; set; }
+    }
+
+    private sealed class QuoteDepth
+    {
+        public List<QuoteDepthLevel> Buy { get; set; } = [];
+        public List<QuoteDepthLevel> Sell { get; set; } = [];
+    }
+
+    private sealed class QuoteDepthLevel
+    {
+        public decimal Price { get; set; }
     }
 }
