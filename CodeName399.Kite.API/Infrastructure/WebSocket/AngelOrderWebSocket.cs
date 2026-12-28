@@ -24,6 +24,7 @@ public class AngelOrderWebSocket : IAngelOrderWebSocket, IDisposable
     private Timer? _heartbeatTimer;
 
     private CancellationTokenSource? _cts;
+    private readonly SemaphoreSlim _reconnectGate = new(1, 1);
 
     public bool IsConnected => _connection.State == WebSocketState.Open;
 
@@ -307,25 +308,47 @@ public class AngelOrderWebSocket : IAngelOrderWebSocket, IDisposable
 
     private async Task ReconnectAsync()
     {
-        while (!(_cts?.IsCancellationRequested ?? true))
+        await _reconnectGate.WaitAsync();
+        try
         {
-            _currentRetryAttempt++;
-            try
+            if (IsConnected)
+                return;
+
+            while (!(_cts?.IsCancellationRequested ?? true))
             {
-                try { await _connection.CloseAsync(); } catch { }
-                var delay = TimeSpan.FromSeconds(Math.Min(MaxRetryDelay.TotalSeconds, RetryInitialDelay.TotalSeconds * Math.Pow(2, Math.Min(_currentRetryAttempt - 1, 6))));
-                await Task.Delay(delay, _cts?.Token ?? CancellationToken.None);
-                await StartAsync(_cts?.Token ?? CancellationToken.None);
-                if (IsConnected) { _currentRetryAttempt = 0; return; }
+                _currentRetryAttempt++;
+                try
+                {
+                    try { await _connection.CloseAsync(); } catch { }
+                    var delay = TimeSpan.FromSeconds(Math.Min(MaxRetryDelay.TotalSeconds, RetryInitialDelay.TotalSeconds * Math.Pow(2, Math.Min(_currentRetryAttempt - 1, 6))));
+                    await Task.Delay(delay, _cts?.Token ?? CancellationToken.None);
+                    await StartAsync(_cts?.Token ?? CancellationToken.None);
+                    if (IsConnected)
+                    {
+                        _currentRetryAttempt = 0;
+                        return;
+                    }
+                }
+                catch (OperationCanceledException) when (_cts?.IsCancellationRequested == true)
+                {
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Order websocket reconnect attempt {Attempt} failed.", _currentRetryAttempt);
+                }
             }
-            catch (OperationCanceledException) when (_cts?.IsCancellationRequested == true) { return; }
-            catch (Exception ex) { _logger.LogError(ex, "Order websocket reconnect attempt {Attempt} failed.", _currentRetryAttempt); }
+        }
+        finally
+        {
+            _reconnectGate.Release();
         }
     }
 
     public void Dispose()
     {
         _heartbeatTimer?.Dispose();
+        _reconnectGate.Dispose();
         _cts?.Dispose();
     }
 }
