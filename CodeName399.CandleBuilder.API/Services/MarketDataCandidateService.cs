@@ -84,6 +84,7 @@ public sealed class MarketDataCandidateService
                 .Where(item => item.Instrument.Exchange.Equals("NSE", StringComparison.OrdinalIgnoreCase)
                     && !excluded.Contains(item.Quote.TradingSymbol)
                     && item.Quote.Ltp > MinimumStockPrice
+                    && item.Quote.Ltp > item.Quote.Open
                     && GetCurrentTradedValue(item.Quote) >= MinimumCurrentTradedValue
                     && GetSpreadPercent(item.Quote) is decimal spreadPercent
                     && spreadPercent < MaximumSpreadPercent)
@@ -138,6 +139,7 @@ public sealed class MarketDataCandidateService
                 && candidate.Exchange.Equals("NSE", StringComparison.OrdinalIgnoreCase)
                 && !excluded.Contains(candidate.TradingSymbol)
                 && tick.Ltp > MinimumStockPrice
+                && tick.Ltp > tick.Open
                 && GetCurrentTradedValue(tick) >= MinimumCurrentTradedValue
                 && tick.Bid > 0m
                 && tick.Ask >= tick.Bid

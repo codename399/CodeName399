@@ -62,6 +62,20 @@ public static class EntryStrategyService
             && latest.Close > latest.High - (latest.High - latest.Low) * 0.5m
             && latest.Close > execution[^2].High;
 
+        var emaStackAligned = quote?.Ema5 > 0m
+            && quote.Ema9 > 0m
+            && quote.Ema21 > 0m
+            && latest.Close > quote.Ema5
+            && quote.Ema5 > quote.Ema9
+            && quote.Ema9 > quote.Ema21;
+
+        var priorRecoveryVolumeCandles = execution.Count >= 4
+            ? execution.Skip(execution.Count - 4).Take(3).ToList()
+            : [];
+        var recoveryVolumeConfirmed = priorRecoveryVolumeCandles.Count == 3
+            && priorRecoveryVolumeCandles.Average(candle => (decimal)candle.Volume) > 0m
+            && latest.Volume >= priorRecoveryVolumeCandles.Average(candle => (decimal)candle.Volume);
+
         if (!fifteenMinuteTrend)
         {
             reason = $"RejectedFifteenMinuteHigherHighHigherLow Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}";
@@ -80,6 +94,19 @@ public static class EntryStrategyService
         if (!bullishRecovery)
         {
             reason = $"WaitingForOneMinuteBullishRecovery Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, Open={latest.Open:F6}, PreviousHigh={execution[^2].High:F6}";
+            return false;
+        }
+        if (!emaStackAligned)
+        {
+            reason = $"RejectedEmaStackNotAligned Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, Ema5={quote?.Ema5:F6}, Ema9={quote?.Ema9:F6}, Ema21={quote?.Ema21:F6}";
+            return false;
+        }
+        if (!recoveryVolumeConfirmed)
+        {
+            var averagePriorVolume = priorRecoveryVolumeCandles.Count == 3
+                ? priorRecoveryVolumeCandles.Average(candle => (decimal)candle.Volume)
+                : 0m;
+            reason = $"RejectedWeakRecoveryVolume Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, RecoveryVolume={latest.Volume}, AveragePriorVolume={averagePriorVolume:F0}";
             return false;
         }
 
