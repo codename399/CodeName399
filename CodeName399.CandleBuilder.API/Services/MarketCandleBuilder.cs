@@ -569,7 +569,8 @@ public sealed class MarketCandleBuilder
         CancellationToken cancellationToken)
     {
         var marketOpen = currentMinute.Date.AddHours(9).AddMinutes(15);
-        if (currentMinute <= marketOpen)
+        var firstCompletedMinute = marketOpen.AddMinutes(1);
+        if (currentMinute < firstCompletedMinute)
             return;
 
         if (instrument.HistoricalCoverageDate != currentMinute.Date)
