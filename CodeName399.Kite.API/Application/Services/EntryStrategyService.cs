@@ -6,7 +6,7 @@ using System.Collections.Concurrent;
 
 namespace CodeName399.Kite.API.Application.Services;
 
-/// <summary>Evaluates 15-minute structure, 5-minute pullbacks, and 1-minute bullish recovery.</summary>
+/// <summary>Evaluates fresh EMA 9/21 bullish crossovers filtered by session VWAP proximity.</summary>
 public static class EntryStrategyService
 {
     private static readonly ConcurrentDictionary<string, DateTime> LastEnteredCandle = new(StringComparer.OrdinalIgnoreCase);
@@ -27,86 +27,46 @@ public static class EntryStrategyService
                 ? quote.Ltp
                 : execution.Count > 0 ? execution[^1].Close : 0m;
 
-        if (execution.Count < 6)
+        if (execution.Count < 22)
         {
-            reason = $"InsufficientExecutionCandles Required=6, Loaded={execution.Count}";
+            reason = $"InsufficientExecutionCandles Required=22, Loaded={execution.Count}";
             return false;
         }
-
-        var fiveMinute = AggregateCandles(execution, TimeSpan.FromMinutes(5));
-        var fifteenMinute = AggregateCandles(execution, TimeSpan.FromMinutes(15));
-
-        if (fiveMinute.Count < 6)
-        {
-            reason = $"InsufficientFiveMinuteCandles Required=6, Loaded={fiveMinute.Count}";
-            return false;
-        }
-        if (fifteenMinute.Count < 6)
-        {
-            reason = $"InsufficientFifteenMinuteCandles Required=6, Loaded={fifteenMinute.Count}";
-            return false;
-        }
-
-        var fifteenMinuteTrend = HasHigherHighsAndHigherLows(fifteenMinute);
-        var fiveMinuteTrend = HasHigherHighsAndHigherLows(fiveMinute);
-
-        var fiveMinuteLatest = fiveMinute[^1];
-        var previousFiveMinuteSwingLow = fiveMinute.Count >= 4
-            ? fiveMinute.Skip(fiveMinute.Count - 4).Take(3).Min(c => c.Low)
-            : fiveMinute[^2].Low;
-        var pullback = fiveMinuteLatest.Close < fiveMinuteLatest.Open
-            && fiveMinuteLatest.Low >= previousFiveMinuteSwingLow;
 
         var latest = execution[^1];
-        var bullishRecovery = latest.Close > latest.Open
-            && latest.Close > latest.High - (latest.High - latest.Low) * 0.5m
-            && latest.Close > execution[^2].High;
+        var currentClosings = execution.Select(candle => candle.Close).ToList();
+        var previousClosings = execution.Take(execution.Count - 1).Select(candle => candle.Close).ToList();
 
-        var emaStackAligned = quote?.Ema5 > 0m
-            && quote.Ema9 > 0m
-            && quote.Ema21 > 0m
-            && latest.Close > quote.Ema5
-            && quote.Ema5 > quote.Ema9
-            && quote.Ema9 > quote.Ema21;
+        var currentEma9 = Math.Round(EmaCalculator.Calculate(currentClosings, 9), 6, MidpointRounding.AwayFromZero);
+        var currentEma21 = Math.Round(EmaCalculator.Calculate(currentClosings, 21), 6, MidpointRounding.AwayFromZero);
+        var previousEma9 = Math.Round(EmaCalculator.Calculate(previousClosings, 9), 6, MidpointRounding.AwayFromZero);
+        var previousEma21 = Math.Round(EmaCalculator.Calculate(previousClosings, 21), 6, MidpointRounding.AwayFromZero);
 
-        var priorRecoveryVolumeCandles = execution.Count >= 4
-            ? execution.Skip(execution.Count - 4).Take(3).ToList()
-            : [];
-        var recoveryVolumeConfirmed = priorRecoveryVolumeCandles.Count == 3
-            && priorRecoveryVolumeCandles.Average(candle => (decimal)candle.Volume) > 0m
-            && latest.Volume >= priorRecoveryVolumeCandles.Average(candle => (decimal)candle.Volume);
+        var bullishCross = previousEma9 <= previousEma21 && currentEma9 > currentEma21;
+        if (!bullishCross)
+        {
+            reason = $"WaitingForFreshBullishEmaCross Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, EMA9Previous={previousEma9:F6}, EMA21Previous={previousEma21:F6}, EMA9Current={currentEma9:F6}, EMA21Current={currentEma21:F6}, BullishCross=false";
+            return false;
+        }
 
-        if (!fifteenMinuteTrend)
+        var sessionVwap = CalculateSessionVwap(execution, configuration.MarketOpenTime);
+        if (sessionVwap <= 0m)
         {
-            reason = $"RejectedFifteenMinuteHigherHighHigherLow Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}";
+            reason = $"RejectedInvalidSessionVwap Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, EMA9={currentEma9:F6}, EMA21={currentEma21:F6}, VWAP={sessionVwap:F6}, BullishCross=true";
             return false;
         }
-        if (!fiveMinuteTrend)
+
+        if (!TryGetVwapThreshold(configuration, sessionVwap, out var threshold, out var thresholdDescription))
         {
-            reason = $"RejectedFiveMinuteUptrendStructure Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}";
+            reason = $"RejectedVwapThresholdNotConfigured Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, EMA9={currentEma9:F6}, EMA21={currentEma21:F6}, VWAP={sessionVwap:F6}, SignedVwapDistance={(latest.Close - sessionVwap):F6}, AbsoluteVwapDistance={Math.Abs(latest.Close - sessionVwap):F6}, ThresholdMode=NotConfigured, BullishCross=true";
             return false;
         }
-        if (!pullback)
+
+        var signedVwapDistance = latest.Close - sessionVwap;
+        var vwapDistance = Math.Abs(signedVwapDistance);
+        if (vwapDistance > threshold)
         {
-            reason = $"WaitingForTemporaryFiveMinutePullback Timestamp={latest.Timestamp:O}, FiveMinuteClose={fiveMinuteLatest.Close:F6}, FiveMinuteLow={fiveMinuteLatest.Low:F6}, PreviousSwingLow={previousFiveMinuteSwingLow:F6}";
-            return false;
-        }
-        if (!bullishRecovery)
-        {
-            reason = $"WaitingForOneMinuteBullishRecovery Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, Open={latest.Open:F6}, PreviousHigh={execution[^2].High:F6}";
-            return false;
-        }
-        if (!emaStackAligned)
-        {
-            reason = $"RejectedEmaStackNotAligned Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, Ema5={quote?.Ema5:F6}, Ema9={quote?.Ema9:F6}, Ema21={quote?.Ema21:F6}";
-            return false;
-        }
-        if (!recoveryVolumeConfirmed)
-        {
-            var averagePriorVolume = priorRecoveryVolumeCandles.Count == 3
-                ? priorRecoveryVolumeCandles.Average(candle => (decimal)candle.Volume)
-                : 0m;
-            reason = $"RejectedWeakRecoveryVolume Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, RecoveryVolume={latest.Volume}, AveragePriorVolume={averagePriorVolume:F0}";
+            reason = $"RejectedEntryExtendedFromVwap Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, EMA9={currentEma9:F6}, EMA21={currentEma21:F6}, VWAP={sessionVwap:F6}, SignedVwapDistance={signedVwapDistance:F6}, AbsoluteVwapDistance={vwapDistance:F6}, ConfiguredThreshold={threshold:F6}, {thresholdDescription}, BullishCross=true, EntryRejectedExtendedFromVwap=true";
             return false;
         }
 
@@ -114,59 +74,12 @@ public static class EntryStrategyService
         entryPrice = quote?.Ask > 0m ? quote.Ask : latest.Close;
         if (!TryMarkEntryForCandle(symbolKey, latest.Timestamp))
         {
-            reason = $"DuplicateEntryForCandle Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}";
+            reason = $"DuplicateEntryForCandle Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, EMA9={currentEma9:F6}, EMA21={currentEma21:F6}, VWAP={sessionVwap:F6}, SignedVwapDistance={signedVwapDistance:F6}, AbsoluteVwapDistance={vwapDistance:F6}, ConfiguredThreshold={threshold:F6}, {thresholdDescription}";
             return false;
         }
 
-        reason = $"MultiframePullbackRecoveryLong Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, FifteenMinuteTrend=HHHL, FiveMinuteTrend=Intact, PullbackFiveMinuteLow={fiveMinuteLatest.Low:F6}, BullishRecovery=Confirmed, EntryPrice={entryPrice:F6}";
+        reason = $"Ema921VwapProximityLong Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, EMA9Previous={previousEma9:F6}, EMA21Previous={previousEma21:F6}, EMA9={currentEma9:F6}, EMA21={currentEma21:F6}, VWAP={sessionVwap:F6}, SignedVwapDistance={signedVwapDistance:F6}, AbsoluteVwapDistance={vwapDistance:F6}, ConfiguredThreshold={threshold:F6}, {thresholdDescription}, BullishCross=true, EntryPrice={entryPrice:F6}";
         return true;
-    }
-
-    private static bool HasHigherHighsAndHigherLows(IReadOnlyList<Candle> candles)
-    {
-        if (candles.Count < 6)
-            return false;
-
-        var split = candles.Count - 3;
-        var older = candles.Take(split).ToList();
-        var recent = candles.Skip(split).ToList();
-        if (older.Count == 0)
-            return false;
-
-        var olderHigh = older.Max(c => c.High);
-        var recentHigh = recent.Max(c => c.High);
-        var olderLow = older.Min(c => c.Low);
-        var recentLow = recent.Min(c => c.Low);
-
-        return recentHigh > olderHigh && recentLow > olderLow;
-    }
-
-    private static List<Candle> AggregateCandles(IReadOnlyList<Candle> candles, TimeSpan interval)
-    {
-        return candles
-            .GroupBy(candle => GetBucketStart(candle.Timestamp, interval))
-            .Select(group =>
-            {
-                var ordered = group.OrderBy(candle => candle.Timestamp).ToList();
-                return new Candle
-                {
-                    Timestamp = group.Key,
-                    Open = ordered[0].Open,
-                    High = ordered.Max(candle => candle.High),
-                    Low = ordered.Min(candle => candle.Low),
-                    Close = ordered[^1].Close,
-                    Volume = ordered.Sum(candle => candle.Volume)
-                };
-            })
-            .OrderBy(candle => candle.Timestamp)
-            .ToList();
-    }
-
-    private static DateTime GetBucketStart(DateTime timestamp, TimeSpan interval)
-    {
-        var ticksPerInterval = interval.Ticks;
-        var startTicks = timestamp.Ticks - (timestamp.Ticks % ticksPerInterval);
-        return new DateTime(startTicks, timestamp.Kind);
     }
 
     private static bool TryGetVwapThreshold(

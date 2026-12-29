@@ -44,7 +44,7 @@ namespace CodeName399.Kite.API.Models.Configuration
         public int WebSocketPongTimeoutSeconds { get; set; } = 30;
         public int WebSocketRetryInitialSeconds { get; set; } = 10;
         public int WebSocketRetryMaxSeconds { get; set; } = 60;
-        /// <summary>VWAP entry threshold mode. Persisted as a string for compatibility with existing configuration documents.</summary>
+        /// <summary>VWAP entry threshold mode. Disabled until explicitly configured for the instrument and timeframe.</summary>
         [BsonRepresentation(BsonType.String)]
         public VwapProximityMode EntryVwapProximityMode { get; set; } = VwapProximityMode.PERCENTAGE;
         /// <summary>Configured absolute price-distance threshold from session VWAP.</summary>
