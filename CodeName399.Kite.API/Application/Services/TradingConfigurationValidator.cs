@@ -29,6 +29,12 @@ public static class TradingConfigurationValidator
         else if (!Enum.IsDefined(proximityMode))
             throw new InvalidOperationException("EntryVwapProximityMode must be Disabled, Absolute, or Percentage.");
 
+        if (configuration.EntrySidewaysLookbackCandles < 2)
+            throw new InvalidOperationException("EntrySidewaysLookbackCandles must be at least 2.");
+
+        if (configuration.EntrySidewaysRangePercent <= 0m || configuration.EntrySidewaysRangePercent >= 100m)
+            throw new InvalidOperationException("EntrySidewaysRangePercent must be greater than 0 and less than 100.");
+
         if (!configuration.EnableStopLossExecution)
             return;
 

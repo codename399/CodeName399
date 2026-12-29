@@ -49,6 +49,12 @@ public static class EntryStrategyService
             return false;
         }
 
+        if (TryGetSidewaysRange(execution, configuration, out var sidewaysRangePercent, out var sidewaysLookback, out var sidewaysRangeLow, out var sidewaysRangeHigh))
+        {
+            reason = $"RejectedEntrySidewaysMarket Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, EMA9Previous={previousEma9:F6}, EMA21Previous={previousEma21:F6}, EMA9={currentEma9:F6}, EMA21={currentEma21:F6}, BullishCross=true, SidewaysLookback={sidewaysLookback}, SidewaysRangePercent={sidewaysRangePercent:F6}, SidewaysRangeLow={sidewaysRangeLow:F6}, SidewaysRangeHigh={sidewaysRangeHigh:F6}, ConfiguredSidewaysRangePercent={configuration.EntrySidewaysRangePercent:F6}";
+            return false;
+        }
+
         var sessionVwap = CalculateSessionVwap(execution, configuration.MarketOpenTime);
         if (sessionVwap <= 0m)
         {
@@ -80,6 +86,37 @@ public static class EntryStrategyService
 
         reason = $"Ema921VwapProximityLong Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, EMA9Previous={previousEma9:F6}, EMA21Previous={previousEma21:F6}, EMA9={currentEma9:F6}, EMA21={currentEma21:F6}, VWAP={sessionVwap:F6}, SignedVwapDistance={signedVwapDistance:F6}, AbsoluteVwapDistance={vwapDistance:F6}, ConfiguredThreshold={threshold:F6}, {thresholdDescription}, BullishCross=true, EntryPrice={entryPrice:F6}";
         return true;
+    }
+
+    private static bool TryGetSidewaysRange(
+        IReadOnlyList<Candle> execution,
+        TradingConfiguration configuration,
+        out decimal rangePercent,
+        out int lookback,
+        out decimal rangeLow,
+        out decimal rangeHigh)
+    {
+        rangePercent = 0m;
+        lookback = Math.Max(2, configuration.EntrySidewaysLookbackCandles);
+        rangeLow = 0m;
+        rangeHigh = 0m;
+
+        if (configuration.EntrySidewaysRangePercent <= 0m || configuration.EntrySidewaysRangePercent >= 100m)
+            return false;
+
+        var candles = execution
+            .TakeLast(Math.Min(lookback, execution.Count))
+            .ToList();
+        if (candles.Count < 2)
+            return false;
+
+        rangeLow = candles.Min(candle => candle.Low);
+        rangeHigh = candles.Max(candle => candle.High);
+        if (rangeLow <= 0m)
+            return false;
+
+        rangePercent = ((rangeHigh - rangeLow) / rangeLow) * 100m;
+        return rangePercent <= configuration.EntrySidewaysRangePercent;
     }
 
     private static bool TryGetVwapThreshold(

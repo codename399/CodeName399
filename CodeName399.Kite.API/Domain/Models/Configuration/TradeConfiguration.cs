@@ -51,6 +51,10 @@ namespace CodeName399.Kite.API.Models.Configuration
         public decimal? EntryVwapAbsoluteThreshold { get; set; } = 2.0m;
         /// <summary>Configured percentage-distance threshold from session VWAP.</summary>
         public decimal? EntryVwapPercentThreshold { get; set; } = 1.0m;
+        /// <summary>Number of recent candles used to detect a sideways price range.</summary>
+        public int EntrySidewaysLookbackCandles { get; set; } = 20;
+        /// <summary>Maximum high-to-low price range percentage considered sideways.</summary>
+        public decimal EntrySidewaysRangePercent { get; set; } = 1.0m;
         public List<string>? VisibleColumns { get; set; } = [];
         public bool AutoSquareOff { get; set; } = true;
         public decimal PaperTradingBalance { get; set; } = 100000m;
