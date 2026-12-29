@@ -12,13 +12,18 @@ public sealed class MarketCandleBuilder
         OperatingSystem.IsWindows() ? "India Standard Time" : "Asia/Kolkata");
 
     private readonly CandleFileStoreService _candleStore;
+    private readonly AngelOneHistoricalCandleService _historicalCandles;
     private readonly ILogger<MarketCandleBuilder> _logger;
     private readonly ConcurrentDictionary<string, InstrumentCandles> _instruments =
         new(StringComparer.OrdinalIgnoreCase);
 
-    public MarketCandleBuilder(CandleFileStoreService candleStore, ILogger<MarketCandleBuilder> logger)
+    public MarketCandleBuilder(
+        CandleFileStoreService candleStore,
+        AngelOneHistoricalCandleService historicalCandles,
+        ILogger<MarketCandleBuilder> logger)
     {
         _candleStore = candleStore;
+        _historicalCandles = historicalCandles;
         _logger = logger;
     }
 
@@ -345,6 +350,12 @@ public sealed class MarketCandleBuilder
                 marketTime.Minute,
                 0,
                 DateTimeKind.Unspecified);
+            await EnsureHistoricalCandlesAsync(
+                tick.SymbolToken,
+                tick.ExchangeType == 3 ? "BSE" : "NSE",
+                instrument,
+                minute,
+                cancellationToken);
 
             if (minute > instrument.LatestMinute)
             {
@@ -550,6 +561,105 @@ public sealed class MarketCandleBuilder
         instrument.Loaded = true;
     }
 
+    private async Task EnsureHistoricalCandlesAsync(
+        string symbolToken,
+        string exchange,
+        InstrumentCandles instrument,
+        DateTime currentMinute,
+        CancellationToken cancellationToken)
+    {
+        var marketOpen = currentMinute.Date.AddHours(9).AddMinutes(15);
+        if (currentMinute <= marketOpen)
+            return;
+
+        if (instrument.HistoricalCoverageDate != currentMinute.Date)
+        {
+            instrument.HistoricalCoverageDate = currentMinute.Date;
+            instrument.HistoricalCoverageThrough = marketOpen;
+        }
+
+        var checkFrom = instrument.HistoricalCoverageThrough;
+        if (currentMinute <= checkFrom)
+            return;
+
+        var missingCount = 0;
+        for (var timestamp = checkFrom; timestamp < currentMinute; timestamp = timestamp.AddMinutes(1))
+        {
+            if (!instrument.ByMinute.ContainsKey(timestamp))
+                missingCount++;
+        }
+
+        if (missingCount == 0)
+        {
+            instrument.HistoricalCoverageThrough = currentMinute;
+            return;
+        }
+
+        _logger.LogInformation(
+            "Missing minute candles detected; requesting historical backfill. Token={Token} Exchange={Exchange} From={From} To={To} MissingMinutes={MissingMinutes}",
+            symbolToken,
+            exchange,
+            marketOpen,
+            currentMinute,
+            missingCount);
+
+        List<Candle> downloaded;
+        try
+        {
+            downloaded = await _historicalCandles.GetOneMinuteCandlesAsync(
+                symbolToken,
+                exchange,
+                marketOpen,
+                currentMinute,
+                cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(
+                ex,
+                "Historical candle backfill failed; continuing to build candles from ticks. Token={Token} From={From} To={To}",
+                symbolToken,
+                marketOpen,
+                currentMinute);
+            return;
+        }
+
+        var added = downloaded
+            .Where(candle => candle.Timestamp.Date == currentMinute.Date
+                && candle.Timestamp >= marketOpen
+                && candle.Timestamp < currentMinute)
+            .GroupBy(candle => candle.Timestamp)
+            .Select(group => group.Last())
+            .Where(candle => !instrument.ByMinute.ContainsKey(candle.Timestamp))
+            .OrderBy(candle => candle.Timestamp)
+            .ToList();
+
+        if (added.Count > 0)
+        {
+            await _candleStore.SaveAsync(symbolToken, OneMinuteInterval, added, cancellationToken);
+            foreach (var candle in added)
+                instrument.ByMinute.Add(candle.Timestamp, Copy(candle));
+
+            if (added[^1].Timestamp > instrument.LatestMinute)
+                instrument.LatestMinute = added[^1].Timestamp;
+            if (instrument.LatestMinute > instrument.LastPublishedMinute)
+                instrument.LastPublishedMinute = instrument.LatestMinute;
+        }
+
+        instrument.HistoricalCoverageThrough = currentMinute;
+        _logger.LogInformation(
+            "Historical candle backfill applied. Token={Token} Downloaded={Downloaded} Added={Added} MissingAfterDownload={MissingAfterDownload} Through={Through}",
+            symbolToken,
+            downloaded.Count,
+            added.Count,
+            Math.Max(0, missingCount - added.Count),
+            currentMinute);
+    }
+
     private static DateTime ToMarketTime(DateTime timestamp) => timestamp.Kind == DateTimeKind.Utc
         ? TimeZoneInfo.ConvertTimeFromUtc(timestamp, IndianTimeZone)
         : DateTime.SpecifyKind(timestamp, DateTimeKind.Unspecified);
@@ -668,9 +778,11 @@ public sealed class MarketCandleBuilder
         public SortedDictionary<DateTime, FootprintMinuteState> FootprintMinutes { get; } = new();
         public DateTime LatestMinute { get; set; }
         public DateTime LastPublishedMinute { get; set; }
+        public DateTime HistoricalCoverageDate { get; set; }
+        public DateTime HistoricalCoverageThrough { get; set; }
         public DateTime EarliestTickTimeUtc { get; set; }
         public DateTime LatestTickTimeUtc { get; set; }
-        public long MinuteVolumeBaseline { get; set; }
+        public long MinuteVolumeBaseline { get; set;}
         public long PreviousDayVolume { get; set; }
         public bool HasPreviousDayVolume { get; set; }
         public bool Loaded { get; set; }

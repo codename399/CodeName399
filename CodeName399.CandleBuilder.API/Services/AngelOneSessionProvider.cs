@@ -163,6 +163,18 @@ public sealed class AngelOneSessionProvider
         return new AngelOneSession(jwtToken, refreshToken ?? string.Empty, feedToken);
     }
 
+    public async Task<HttpRequestMessage> CreateAuthenticatedRequestAsync(
+        HttpMethod method,
+        string path,
+        CancellationToken cancellationToken)
+    {
+        var session = await GetSessionAsync(cancellationToken);
+        var request = new HttpRequestMessage(method, path);
+        AddHeaders(request);
+        request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", session.JwtToken);
+        return request;
+    }
+
     private void AddHeaders(HttpRequestMessage request)
     {
         request.Headers.TryAddWithoutValidation("X-PrivateKey", _configuration.ApiKey);

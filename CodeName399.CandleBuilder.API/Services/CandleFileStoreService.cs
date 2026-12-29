@@ -57,13 +57,13 @@ public sealed class CandleFileStoreService
         try
         {
             var path = GetPath(token, interval);
-            var merged = (await ReadFileAsync(path, cancellationToken))
-                .Concat(candles)
-                .Where(IsValid)
-                .GroupBy(candle => candle.Timestamp)
-                .Select(group => group.Last())
-                .OrderBy(candle => candle.Timestamp)
-                .ToList();
+            var mergedByTimestamp = new SortedDictionary<DateTime, Candle>();
+            foreach (var candle in await ReadFileAsync(path, cancellationToken))
+                mergedByTimestamp[candle.Timestamp] = candle;
+            foreach (var candle in candles.Where(IsValid))
+                mergedByTimestamp[candle.Timestamp] = candle;
+
+            var merged = mergedByTimestamp.Values.ToList();
             await WriteFileAsync(path, merged, cancellationToken);
             _logger.LogDebug(
                 "CANDLES SAVED Token={Token} Interval={Interval} Count={Count}",

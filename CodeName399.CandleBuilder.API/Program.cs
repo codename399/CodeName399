@@ -13,7 +13,13 @@ builder.Services.AddHttpClient("AngelOneAuthentication", client =>
     client.BaseAddress = new Uri("https://apiconnect.angelone.in");
     client.Timeout = TimeSpan.FromSeconds(30);
 });
+builder.Services.AddHttpClient("AngelOneHistoricalData", client =>
+{
+    client.BaseAddress = new Uri("https://apiconnect.angelone.in");
+    client.Timeout = TimeSpan.FromSeconds(30);
+});
 builder.Services.AddSingleton<AngelOneSessionProvider>();
+builder.Services.AddSingleton<AngelOneHistoricalCandleService>();
 builder.Services.AddSingleton<AngelBinaryParser>();
 builder.Services.AddSingleton<MarketDataCandidateService>();
 builder.Services.AddSingleton<CandleFileStoreService>();
