@@ -506,7 +506,7 @@
             var buyCharges = await _brokerage.CalculateAsync(quote.TradingSymbol, quote.SymbolToken, entryPrice, quantity, BrokerageTransactionType.Buy, quote.Exchange, "INTRADAY");
             var sellCharges = await _brokerage.CalculateAsync(quote.TradingSymbol, quote.SymbolToken, targetPrice, quantity, BrokerageTransactionType.Sell, quote.Exchange, "INTRADAY");
             var totalCharges = buyCharges.TotalCharges + sellCharges.TotalCharges;
-            var moveValue = quantity * (lowestPriceChange * 2m);
+            var moveValue = quantity * (lowestPriceChange);
 
             _logger.LogInformation("QUANTITY CHECK Symbol={Symbol} EntryPrice={EntryPrice:F2} Q1Affordable={Q1} Q2Market={Q2} Quantity={Quantity} Balance={Balance:F2} Margin={Margin:F2} BuyCharges={BuyCharges:F2} SellCharges={SellCharges:F2} LowestPriceChange={LowestPriceChange:F6} MoveValue={MoveValue:F2}",
                 quote.TradingSymbol, entryPrice, q1.Quantity, q2, quantity, availableBalance, margin, buyCharges.TotalCharges, sellCharges.TotalCharges, lowestPriceChange, moveValue);
