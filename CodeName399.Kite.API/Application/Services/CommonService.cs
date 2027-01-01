@@ -668,6 +668,7 @@
 
             if (trade.StopLoss > 0m && currentCandle.Close <= trade.StopLoss)
             {
+                trade.TargetPrice = Math.Round(trade.EntryPrice + trade.LowestPriceChange, 2, MidpointRounding.AwayFromZero);
                 outcome = "STOP_LOSS";
                 return true;
             }
@@ -713,8 +714,14 @@
                 return;
             }
 
-            var stopOutcome = _settings.Current.EnableStopLossExecution
-                && trade.StopLoss > 0m && ltp <= trade.StopLoss
+            var stopLossHit = trade.StopLoss > 0m && ltp <= trade.StopLoss;
+            if (stopLossHit)
+            {
+                trade.TargetPrice = Math.Round(trade.EntryPrice + trade.LowestPriceChange, 2, MidpointRounding.AwayFromZero);
+                await _tradeOrderFileRepository.UpdateAsync(trade);
+            }
+
+            var stopOutcome = _settings.Current.EnableStopLossExecution && stopLossHit
                 ? "STOP_LOSS"
                 : string.Empty;
 
@@ -819,6 +826,7 @@
 
             if (!_settings.Current.EnableStopLossExecution && outcome != "TRAILING_STOP_LOSS")
             {
+                await _tradeOrderFileRepository.UpdateAsync(trade);
                 EmailHelper.SendEmail(
                     EmailHelper.BuildStopLossAlertEmail(trade, closedCandle, stopLossExecutionEnabled: false),
                     _settings.Current,

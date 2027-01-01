@@ -34,6 +34,15 @@ public static class EntryStrategyService
         }
 
         var latest = execution[^1];
+        var marketStructure = "Disabled";
+        var structureDetails = "SidewaysDetectionEnabled=false";
+        if (configuration.EnableSidewaysMarketDetection
+            && !TryGetDirectionalMarketStructure(execution, out marketStructure, out structureDetails))
+        {
+            reason = $"RejectedSidewaysMarket Timestamp={latest.Timestamp:O}, MarketStructure={marketStructure}, {structureDetails}";
+            return false;
+        }
+
         var currentClosings = execution.Select(candle => candle.Close).ToList();
         var previousClosings = execution.Take(execution.Count - 1).Select(candle => candle.Close).ToList();
 
@@ -78,8 +87,42 @@ public static class EntryStrategyService
             return false;
         }
 
-        reason = $"Ema921VwapProximityLong Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, EMA9Previous={previousEma9:F6}, EMA21Previous={previousEma21:F6}, EMA9={currentEma9:F6}, EMA21={currentEma21:F6}, VWAP={sessionVwap:F6}, SignedVwapDistance={signedVwapDistance:F6}, AbsoluteVwapDistance={vwapDistance:F6}, ConfiguredThreshold={threshold:F6}, {thresholdDescription}, BullishCross=true, EntryPrice={entryPrice:F6}";
+        reason = $"Ema921VwapProximityLong Timestamp={latest.Timestamp:O}, Close={latest.Close:F6}, EMA9Previous={previousEma9:F6}, EMA21Previous={previousEma21:F6}, EMA9={currentEma9:F6}, EMA21={currentEma21:F6}, VWAP={sessionVwap:F6}, SignedVwapDistance={signedVwapDistance:F6}, AbsoluteVwapDistance={vwapDistance:F6}, ConfiguredThreshold={threshold:F6}, {thresholdDescription}, MarketStructure={marketStructure}, {structureDetails}, BullishCross=true, EntryPrice={entryPrice:F6}";
         return true;
+    }
+
+    private static bool TryGetDirectionalMarketStructure(
+        IReadOnlyList<Candle> candles,
+        out string marketStructure,
+        out string details)
+    {
+        const int windowSize = 10;
+        const decimal relativeTolerance = 0.001m;
+        marketStructure = "Sideways";
+        details = $"RequiredCandles={windowSize * 2}, Loaded={candles.Count}";
+        if (candles.Count < windowSize * 2)
+            return false;
+
+        var priorWindow = candles.Skip(candles.Count - windowSize * 2).Take(windowSize).ToList();
+        var recentWindow = candles.TakeLast(windowSize).ToList();
+        var priorHigh = priorWindow.Max(candle => candle.High);
+        var priorLow = priorWindow.Min(candle => candle.Low);
+        var recentHigh = recentWindow.Max(candle => candle.High);
+        var recentLow = recentWindow.Min(candle => candle.Low);
+        var referencePrice = recentWindow[^1].Close;
+        var tolerance = Math.Abs(referencePrice) * relativeTolerance;
+
+        var higherHigh = recentHigh > priorHigh + tolerance;
+        var higherLow = recentLow > priorLow + tolerance;
+        var lowerHigh = recentHigh < priorHigh - tolerance;
+        var lowerLow = recentLow < priorLow - tolerance;
+        if (higherHigh || higherLow)
+            marketStructure = "BullishHigherHighOrHigherLow";
+        else if (lowerHigh || lowerLow)
+            marketStructure = "BearishLowerHighOrLowerLow";
+
+        details = $"PriorHigh={priorHigh:F6}, PriorLow={priorLow:F6}, RecentHigh={recentHigh:F6}, RecentLow={recentLow:F6}, PriceTolerance={tolerance:F6}, HigherHigh={higherHigh}, HigherLow={higherLow}, LowerHigh={lowerHigh}, LowerLow={lowerLow}";
+        return marketStructure != "Sideways";
     }
 
     private static bool TryGetVwapThreshold(

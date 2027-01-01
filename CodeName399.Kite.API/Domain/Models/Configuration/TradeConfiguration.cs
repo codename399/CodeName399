@@ -17,6 +17,8 @@ namespace CodeName399.Kite.API.Models.Configuration
         public bool EnableStopLossExecution { get; set; } = false;
         /// <summary>After target achievement, trail the stop by the target-to-entry distance.</summary>
         public bool EnableTrailingStopLoss { get; set; } = false;
+        /// <summary>Reject EMA entries when recent candles do not show directional market structure.</summary>
+        public bool EnableSidewaysMarketDetection { get; set; } = true;
         public int MaxTrades { get; set; } = 1;
         /// <summary>Initial protective stop as a percentage below the actual entry reference price.</summary>
         public decimal StopLossPercent { get; set; } = 1.0m;
