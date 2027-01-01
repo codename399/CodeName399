@@ -54,16 +54,20 @@ public sealed class AngelMarketDataWebSocketClient : BackgroundService
         await _subscriptionGate.WaitAsync();
         try
         {
-            HashSet<string> added;
+            HashSet<string> desired;
             lock (_subscriptions)
             {
                 if (!_subscriptions.TryGetValue(exchangeType, out var current))
                     _subscriptions[exchangeType] = current = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                added = tokenList.Where(current.Add).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                foreach (var token in tokenList)
+                    current.Add(token);
+                desired = new HashSet<string>(current, StringComparer.OrdinalIgnoreCase);
             }
 
-            if (added.Count > 0 && Volatile.Read(ref _socket) is { State: WebSocketState.Open } socket)
-                await SendSubscriptionRequestAsync(socket, SubscribeAction, exchangeType, added);
+            // Re-send the desired set even when tokens were recorded previously.
+            // The previous send may have failed while the socket still appeared open.
+            if (desired.Count > 0 && Volatile.Read(ref _socket) is { State: WebSocketState.Open } socket)
+                await SendSubscriptionRequestAsync(socket, SubscribeAction, exchangeType, desired);
         }
         finally
         {

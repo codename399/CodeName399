@@ -1,10 +1,12 @@
 ﻿namespace CodeName399.Kite.API.Application.BackgroundServices
 {
+    using System.Collections.Concurrent;
     using System.Threading.Channels;
     using CodeName399.Kite.API.Application.Services;
     using CodeName399.Kite.API.Services;
     using CodeName399.Kite.API.Services.Interface;
     using CodeName399.Kite.API.Models;
+    using CodeName399.Kite.API.Models.Indicator;
     using CodeName399.Kite.API.WebSocket.Interface;
 
     public class InitialBackgroundService : BackgroundService
@@ -12,16 +14,19 @@
         private readonly ILogger<InitialBackgroundService> _logger;
         private readonly CommonService _commonService;
         private readonly TradingSettingsProvider _settings;
+        private readonly MarketClock _marketClock;
         private readonly IMarketHoursService _marketHours;
         private readonly MarketQuotePublisher _quotePublisher;
         private readonly CandleBuilderApiClient _candleBuilder;
         private readonly IMarketDataWebSocketClient _webSocket;
         private readonly Channel<DateTime> _closedCandles = Channel.CreateUnbounded<DateTime>();
+        private readonly ConcurrentDictionary<string, List<Candle>> _signalRHistory = new(StringComparer.OrdinalIgnoreCase);
 
         public InitialBackgroundService(
             ILogger<InitialBackgroundService> logger,
             CommonService commonService,
             TradingSettingsProvider settings,
+            MarketClock marketClock,
             IMarketHoursService marketHours,
             MarketQuotePublisher quotePublisher,
             CandleBuilderApiClient candleBuilder,
@@ -30,6 +35,7 @@
             _logger = logger;
             _commonService = commonService;
             _settings = settings;
+            _marketClock = marketClock;
             _marketHours = marketHours;
             _quotePublisher = quotePublisher;
             _candleBuilder = candleBuilder;
@@ -43,6 +49,7 @@
             try
             {
                 var ownedStocks = new Dictionary<string, TradeOrder>(StringComparer.OrdinalIgnoreCase);
+                await WaitForMarketOpenAsync(stoppingToken);
                 while (!stoppingToken.IsCancellationRequested)
                 {
                     try
@@ -52,6 +59,15 @@
                             _settings.Current.MaxCandidates,
                             GetExcludedSymbols(ownedStocks),
                             stoppingToken);
+                        if (universe.Count == 0)
+                        {
+                            _logger.LogWarning(
+                                "Candle Builder returned no market-open candidates; selection will be retried. RetrySeconds={RetrySeconds}",
+                                10);
+                            await Task.Delay(TimeSpan.FromSeconds(10), stoppingToken);
+                            continue;
+                        }
+
                         _logger.LogInformation("Candle Builder initialized the entry universe. Candidates={CandidateCount}", universe.Count);
                         break;
                     }
@@ -85,6 +101,7 @@
                                 GetExcludedSymbols(ownedStocks),
                                 candleCloseTime,
                                 stoppingToken);
+                            candidates = MergeSignalRHistory(candidates, candleCloseTime);
                             var (quotes, candles) = _commonService.PrepareEntryCandidates(candidates);
                             await _quotePublisher.PublishSnapshotAsync(quotes);
                             _commonService.ConfigureEntryWatchlist(quotes, candles);
@@ -127,17 +144,63 @@
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
+        private async Task WaitForMarketOpenAsync(CancellationToken cancellationToken)
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                var now = _marketClock.Now;
+                if (_marketClock.IsTradingDay
+                    && now.TimeOfDay >= _settings.Current.MarketOpenTime
+                    && now.TimeOfDay <= _settings.Current.MarketCloseTime)
+                    return;
+
+                var untilOpen = now.TimeOfDay < _settings.Current.MarketOpenTime
+                    ? _settings.Current.MarketOpenTime - now.TimeOfDay
+                    : TimeSpan.FromMinutes(1);
+                var delay = TimeSpan.FromSeconds(Math.Clamp(untilOpen.TotalSeconds, 1, 60));
+                await Task.Delay(delay, cancellationToken);
+            }
+        }
+
         private void OnCandleReceived(object? sender, CompletedMarketCandle completed)
         {
             if (completed?.Candle == null)
                 return;
 
+            if (!string.IsNullOrWhiteSpace(completed.SymbolToken) && completed.History is { Count: > 0 } history)
+                _signalRHistory[completed.SymbolToken] = history;
+
             var closeTime = completed.Candle.Timestamp.AddMinutes(1);
-            var now = _commonService.GetIndianTime();
-            if (closeTime.Date == now.Date
-                && closeTime >= now.AddMinutes(-2)
-                && closeTime <= now.AddSeconds(5))
-                _closedCandles.Writer.TryWrite(closeTime);
+            // The candle stream can be delayed while historical gaps are backfilled.
+            // Keep every close event so the entry loop can drain it in order.
+            _closedCandles.Writer.TryWrite(closeTime);
+        }
+
+        private List<MarketDataCandidateSnapshot> MergeSignalRHistory(
+            IEnumerable<MarketDataCandidateSnapshot> candidates,
+            DateTime candleCloseTime)
+        {
+            var result = new List<MarketDataCandidateSnapshot>();
+            foreach (var candidate in candidates)
+            {
+                if (!_signalRHistory.TryGetValue(candidate.Tick.SymbolToken, out var signalRCandles))
+                {
+                    result.Add(candidate);
+                    continue;
+                }
+
+                var merged = (candidate.Candles ?? [])
+                    .Concat(signalRCandles)
+                    .Where(candle => candle != null && candle.Timestamp.AddMinutes(1) <= candleCloseTime)
+                    .GroupBy(candle => candle.Timestamp)
+                    .Select(group => group.Last())
+                    .OrderBy(candle => candle.Timestamp)
+                    .TakeLast(500)
+                    .ToList();
+                result.Add(candidate with { Candles = merged });
+            }
+
+            return result;
         }
     }
 }

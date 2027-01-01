@@ -278,6 +278,7 @@ public sealed class MarketCandleBuilder
                     .Where(pair => pair.Key.AddMinutes(1) <= completedThrough
                         && pair.Key > instrument.LastPublishedMinute)
                     .Select(pair => Copy(pair.Value))
+                    .OrderBy(candle => candle.Timestamp)
                     .ToList();
 
                 if (newlyCompleted.Count == 0)
@@ -583,10 +584,15 @@ public sealed class MarketCandleBuilder
             return;
 
         var missingCount = 0;
+        var firstMissing = DateTime.MinValue;
         for (var timestamp = checkFrom; timestamp < currentMinute; timestamp = timestamp.AddMinutes(1))
         {
             if (!instrument.ByMinute.ContainsKey(timestamp))
+            {
+                if (firstMissing == DateTime.MinValue)
+                    firstMissing = timestamp;
                 missingCount++;
+            }
         }
 
         if (missingCount == 0)
@@ -595,11 +601,15 @@ public sealed class MarketCandleBuilder
             return;
         }
 
+        if (DateTime.UtcNow < instrument.HistoricalRetryAfterUtc)
+            return;
+        instrument.HistoricalRetryAfterUtc = DateTime.UtcNow.AddSeconds(30);
+
         _logger.LogInformation(
             "Missing minute candles detected; requesting historical backfill. Token={Token} Exchange={Exchange} From={From} To={To} MissingMinutes={MissingMinutes}",
             symbolToken,
             exchange,
-            marketOpen,
+            firstMissing,
             currentMinute,
             missingCount);
 
@@ -609,7 +619,7 @@ public sealed class MarketCandleBuilder
             downloaded = await _historicalCandles.GetOneMinuteCandlesAsync(
                 symbolToken,
                 exchange,
-                marketOpen,
+                firstMissing,
                 currentMinute,
                 cancellationToken);
         }
@@ -623,14 +633,14 @@ public sealed class MarketCandleBuilder
                 ex,
                 "Historical candle backfill failed; continuing to build candles from ticks. Token={Token} From={From} To={To}",
                 symbolToken,
-                marketOpen,
+                firstMissing,
                 currentMinute);
             return;
         }
 
         var added = downloaded
             .Where(candle => candle.Timestamp.Date == currentMinute.Date
-                && candle.Timestamp >= marketOpen
+                && candle.Timestamp >= firstMissing
                 && candle.Timestamp < currentMinute)
             .GroupBy(candle => candle.Timestamp)
             .Select(group => group.Last())
@@ -650,14 +660,21 @@ public sealed class MarketCandleBuilder
                 instrument.LastPublishedMinute = instrument.LatestMinute;
         }
 
-        instrument.HistoricalCoverageThrough = currentMinute;
+        var coverageThrough = checkFrom;
+        while (coverageThrough < currentMinute && instrument.ByMinute.ContainsKey(coverageThrough))
+            coverageThrough = coverageThrough.AddMinutes(1);
+        instrument.HistoricalCoverageThrough = coverageThrough;
+        var missingAfterDownload = 0;
+        for (var timestamp = coverageThrough; timestamp < currentMinute; timestamp = timestamp.AddMinutes(1))
+            if (!instrument.ByMinute.ContainsKey(timestamp))
+                missingAfterDownload++;
         _logger.LogInformation(
             "Historical candle backfill applied. Token={Token} Downloaded={Downloaded} Added={Added} MissingAfterDownload={MissingAfterDownload} Through={Through}",
             symbolToken,
             downloaded.Count,
             added.Count,
-            Math.Max(0, missingCount - added.Count),
-            currentMinute);
+            missingAfterDownload,
+            coverageThrough);
     }
 
     private static DateTime ToMarketTime(DateTime timestamp) => timestamp.Kind == DateTimeKind.Utc
@@ -780,6 +797,7 @@ public sealed class MarketCandleBuilder
         public DateTime LastPublishedMinute { get; set; }
         public DateTime HistoricalCoverageDate { get; set; }
         public DateTime HistoricalCoverageThrough { get; set; }
+        public DateTime HistoricalRetryAfterUtc { get; set; }
         public DateTime EarliestTickTimeUtc { get; set; }
         public DateTime LatestTickTimeUtc { get; set; }
         public long MinuteVolumeBaseline { get; set;}

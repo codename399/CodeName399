@@ -1,0 +1,9 @@
+i want the complete flow as follows:
+candle builder fetches top 100 rising and traded and tradeable stocks and also which are has ltp > open
+it checks if using candle file store if all candles for current are available from start of market till current time
+if all candles are available from start of market till current time and build upcoming candles using market ticks
+else download the missing candles using historical data api then after that build upcoming candles using ticks
+candle download should be done sequenctially, and when rate limit is hit backoff for few seconds then resume
+send all ticks to kiteapi via signalr in realtime without any miss
+send all the closed to kite via signalr in realtime without any miss
+all the candles whether downloaded or built should be available in files using candlefilestore
